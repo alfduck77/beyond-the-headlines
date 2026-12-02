@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 LOG = logging.getLogger(__name__)
 FEEDS = {
  "World Affairs & Geopolitics": ["https://feeds.bbci.co.uk/news/world/rss.xml","https://feeds.npr.org/1004/rss.xml","https://news.un.org/feed/subscribe/en/news/all/rss.xml"],
- "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://www.justice.gov/feeds/opa/justice-news.xml","https://www.supremecourt.gov/rss/cases.xml","https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml"],
+ "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml"],
  "Health, Medicine & Longevity": ["https://feeds.npr.org/1128/rss.xml","https://www.sciencedaily.com/rss/health_medicine.xml"],
  "Science, Energy & Engineering": ["https://www.nasa.gov/rss/dyn/breaking_news.rss","https://www.sciencedaily.com/rss/matter_energy.xml"],
  "Today's Deep Dive": ["https://www.sciencedaily.com/rss/all.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"]
@@ -191,7 +191,9 @@ def collect():
                     continue
                 keep.append(a)
             selected.extend(keep)
+        LOG.info("Extracting %d selected articles",len(selected))
         selected=list(pool.map(extract,selected))
+        LOG.info("Article extraction complete: %d of %d with text",sum(bool(a.get("body")) for a in selected),len(selected))
     for i,a in enumerate(selected,1):
         a["id"]=f"S{i:03d}"
     return selected,reports
