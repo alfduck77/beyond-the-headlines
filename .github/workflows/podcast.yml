@@ -1,6 +1,11 @@
 name: Beyond the Headlines podcast
 on:
   workflow_dispatch:
+    inputs:
+      fresh_draft:
+        description: Discard today's saved research and drafts
+        type: boolean
+        default: false
   schedule:
     - cron: '15 19,20,21,22 * * *'
   push:
@@ -53,6 +58,7 @@ jobs:
       - name: Research and draft new episode
         if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
         env:
+          FRESH_DRAFT: ${{ inputs.fresh_draft }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: |
