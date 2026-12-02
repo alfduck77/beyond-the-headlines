@@ -13,7 +13,7 @@ sections = ["World Affairs & Geopolitics", "Government, Law & Public Policy", "H
 test = job.get("technical_test") is True and job["date"] == "2026-12-01"
 minimum, maximum = (60, 250) if test else (2500, 3000)
 for label, body in (("written", written), ("narration", narration)):
-    count = len(body.split())
+    count = len(re.sub(r'\[Source\]\(https://[^\s)]+\)', '', body).split())
     if not minimum <= count <= maximum:
         raise ValueError(f"{label} word count {count} outside {minimum} to {maximum}")
     if "\u2014" in body:
