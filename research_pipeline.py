@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin, quote_plus
 
 LOG = logging.getLogger(__name__)
 FEEDS = {
@@ -174,6 +174,7 @@ def collect():
             articles[report["category"]].extend(items)
             reports.append(report)
         for k in FEEDS:
+            if k=="Today's Deep Dive": continue
             if sum(a["age_hours"]<=24 for a in articles[k])<6 or len({a["publisher"] for a in articles[k]})<3:
                 url=f"https://news.google.com/rss/search?q={FALLBACK[k].replace(chr(38), chr(37)+chr(50)+chr(54))}+when:3d&hl=en-US&gl=US&ceid=US:en"
                 items,report=read_feed(k,url,now)
@@ -182,6 +183,16 @@ def collect():
         selected=[]
         for k,items in articles.items():
             ranked=rank(items,prior)
+            if k=="Today's Deep Dive" and ranked:
+                candidates=list(pool.map(extract,ranked[:12]))
+                anchor=max(candidates,key=lambda a:(bool(a["body"]),len(a["body"]),a["priority"]))
+                query=anchor["title"]
+                LOG.info("Deep Dive topic: %s",query)
+                extra,report=read_feed(k,"https://news.google.com/rss/search?q="+quote_plus(query+" when:3d")+"&hl=en-US&gl=US&ceid=US:en",now)
+                reports.append(report)
+                related=[a for a in candidates+extra if a["url"]!=anchor["url"] and similarity(a["title"],query)>=.18]
+                selected.extend([anchor]+rank(related,prior)[:9])
+                continue
             # Keep up to 10, with diversity rather than 10 copies of a story.
             keep=[]
             for a in ranked:
@@ -192,7 +203,7 @@ def collect():
                 keep.append(a)
             selected.extend(keep)
         LOG.info("Extracting %d selected articles",len(selected))
-        selected=list(pool.map(extract,selected))
+        selected=list(pool.map(lambda a:a if "body" in a else extract(a),selected))
         LOG.info("Article extraction complete: %d of %d with text",sum(bool(a.get("body")) for a in selected),len(selected))
     for i,a in enumerate(selected,1):
         a["id"]=f"S{i:03d}"
