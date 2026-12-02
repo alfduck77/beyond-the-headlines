@@ -13,14 +13,14 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 LOG = logging.getLogger(__name__)
 FEEDS = {
  "World Affairs & Geopolitics": ["https://feeds.bbci.co.uk/news/world/rss.xml","https://feeds.npr.org/1004/rss.xml","https://news.un.org/feed/subscribe/en/news/all/rss.xml"],
- "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://thehill.com/homenews/feed/"],
+ "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://www.justice.gov/feeds/opa/justice-news.xml","https://www.supremecourt.gov/rss/cases.xml","https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml"],
  "Health, Medicine & Longevity": ["https://feeds.npr.org/1128/rss.xml","https://www.sciencedaily.com/rss/health_medicine.xml"],
  "Science, Energy & Engineering": ["https://www.nasa.gov/rss/dyn/breaking_news.rss","https://www.sciencedaily.com/rss/matter_energy.xml"],
- "Today's Deep Dive": ["https://www.sciencedaily.com/rss/top_news.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"]
+ "Today's Deep Dive": ["https://www.sciencedaily.com/rss/all.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"]
 }
 FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
 HEADERS = {"User-Agent":"Mozilla/5.0 (compatible; BeyondTheHeadlines/2.0)"}
-ALLOWED_DOMAINS=("npr.org","bbc.co.uk","bbc.com","thehill.com","news.un.org","un.org","sciencedaily.com","nasa.gov","news.google.com")
+ALLOWED_DOMAINS=("npr.org","bbc.co.uk","bbc.com","bbci.co.uk","justice.gov","supremecourt.gov","thehill.com","news.un.org","un.org","sciencedaily.com","nasa.gov","news.google.com")
 def allowed_url(url):
     p=urlsplit(url)
     host=(p.hostname or "").lower()
@@ -80,7 +80,7 @@ def download(url):
             raise ValueError("Too many redirects")
         except (requests.RequestException,ValueError) as exc:
             LOG.warning("Fetch attempt %s %s: %s",attempt+1,url,exc)
-            if attempt:
+            if attempt or isinstance(exc, ValueError) or getattr(getattr(exc,"response",None),"status_code",None) in (400,401,403,404,410):
                 raise
             time.sleep(2)
 
@@ -174,7 +174,7 @@ def collect():
             articles[report["category"]].extend(items)
             reports.append(report)
         for k in FEEDS:
-            if sum(a["age_hours"]<=24 for a in articles[k])<3:
+            if sum(a["age_hours"]<=24 for a in articles[k])<6 or len({a["publisher"] for a in articles[k]})<3:
                 url=f"https://news.google.com/rss/search?q={FALLBACK[k].replace(chr(38), chr(37)+chr(50)+chr(54))}+when:3d&hl=en-US&gl=US&ceid=US:en"
                 items,report=read_feed(k,url,now)
                 articles[k].extend(items)
