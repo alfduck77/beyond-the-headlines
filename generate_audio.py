@@ -4,6 +4,7 @@ import tempfile
 import time
 import soundfile as sf
 from kokoro import KPipeline
+from presentation import spoken_script
 
 import json
 import re
@@ -21,6 +22,8 @@ if not minimum_words <= words <= maximum_words:
     raise ValueError(f"Narration word count {words} outside {minimum_words} to {maximum_words}")
 if not text:
     raise ValueError("Empty narration script")
+text = spoken_script(job)
+words = len(text.split())
 start = time.monotonic()
 output = Path(f"site/episodes/{date}.mp3")
 output.parent.mkdir(parents=True, exist_ok=True)
