@@ -1,6 +1,8 @@
 name: Beyond the Headlines podcast
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '15 19,20 * * *'
   push:
     branches: [main]
     paths: [briefing.json]
@@ -14,43 +16,82 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    outputs:
+      skip: ${{ steps.timing.outputs.skip }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
-      - name: Validate briefing
-        run: python validate.py
       - name: Restore previous published episodes
+        run: python restore_history.py
+      - name: Determine whether to produce a new episode
+        id: timing
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          python restore_history.py
+          python - <<'PY'
+          import os, json
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from pathlib import Path
+          now = datetime.now(ZoneInfo('America/Chicago'))
+          history = json.loads(Path('site/history.json').read_text())
+          event = os.environ['EVENT']
+          skip = event == 'schedule' and (now.hour < 14 or now.date().isoformat() in history)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('skip='+str(skip).lower(), file=f)
+          PY
+      - name: Research and draft new episode
+        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: python research_briefing.py
+      - name: Upload research diagnostics
+        if: always() && github.event_name != 'push'
+        uses: actions/upload-artifact@v6
+        with:
+          name: research-diagnostics
+          path: research-diagnostics.json
+          if-no-files-found: ignore
+      - name: Validate briefing
+        if: steps.timing.outputs.skip != 'true'
+        run: python validate.py
       - name: Install audio dependencies
+        if: steps.timing.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y espeak-ng ffmpeg libsndfile1
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements.txt
       - uses: actions/cache@v5
+        if: steps.timing.outputs.skip != 'true'
         with:
           path: ~/.cache/huggingface
           key: kokoro-82m-v1
       - name: Generate and validate MP3
+        if: steps.timing.outputs.skip != 'true'
         run: python generate_audio.py
       - name: Generate and validate RSS
+        if: steps.timing.outputs.skip != 'true'
         env:
           PODCAST_BASE_URL: https://alfduck77.github.io/beyond-the-headlines
         run: python update_feed.py
       - uses: actions/upload-artifact@v6
+        if: steps.timing.outputs.skip != 'true'
         with:
           name: beyond-the-headlines-podcast
           path: site/
       - uses: actions/upload-pages-artifact@v3
+        if: steps.timing.outputs.skip != 'true'
         with:
           path: site/
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
