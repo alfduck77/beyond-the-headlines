@@ -27,7 +27,7 @@ def get(url, data=None, headers=None):
             print(f"Request failed: {url.split(chr(63))[0]}: {e}", flush=True)
             failures.append({"operation":url.split("?")[0],"attempt":attempt+1,"error":str(e)})
             save()
-            if attempt == 2: raise
+            if attempt == 2 or getattr(e,"code",None) in (400,401,403,404): raise
             time.sleep(10*(attempt+1))
 def research():
     for section, queries in sections.items():
@@ -48,7 +48,21 @@ def research():
             raise RuntimeError("No research for "+section)
 def model(prompt):
     key=os.environ["GEMINI_API_KEY"]
-    name=os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
+    headers={"x-goog-api-key":key}
+    available=[]
+    page=""
+    while True:
+        listing=json.loads(get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"+("&pageToken="+urllib.parse.quote(page) if page else ""),headers=headers))
+        available.extend(m["name"].removeprefix("models/") for m in listing.get("models",[]) if "generateContent" in m.get("supportedGenerationMethods",[]))
+        page=listing.get("nextPageToken","")
+        if not page: break
+    preferred=os.environ.get("GEMINI_MODEL","").removeprefix("models/")
+    candidates=[n for n in available if re.match(r"^gemini-\d+(?:\.\d+)?-flash(?:-lite)?(?:-preview(?:-[\w-]+)?)?$",n)]
+    candidates.sort(key=lambda n:("preview" not in n,float(re.search(r"\d+(?:\.\d+)?",n).group()),"lite" not in n),reverse=True)
+    if preferred and preferred in available: candidates.insert(0,preferred)
+    if not candidates: raise RuntimeError("No compatible Gemini Flash model found: "+", ".join(available))
+    name=candidates[0]
+    print("Selected Gemini model: "+name,flush=True)
     url="https://generativelanguage.googleapis.com/v1beta/models/"+name+":generateContent"
     payload={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","maxOutputTokens":24000}}
     response=json.loads(get(url,json.dumps(payload).encode(),{"Content-Type":"application/json","x-goog-api-key":key}))
