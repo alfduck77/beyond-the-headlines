@@ -7,6 +7,7 @@ import hashlib
 import math
 import logging
 from research_pipeline import collect,manifest
+from presentation import valid_overview
 from google import genai
 from google.genai import types
 MODELS=["gemini-3.1-flash-lite","gemini-3.5-flash-lite","gemini-3.6-flash","gemini-3.8-flash"]
@@ -147,6 +148,16 @@ def main():
                     report["attempts"].append(entry);save()
             else: raise RuntimeError("All fallback models failed: "+section)
         job={"date":today,"written":"\n\n".join(written),"narration":"\n\n".join(narration),"complete":True,"research_log":used,"failure_log":[a for a in report["attempts"] if a["status"]=="failed"],"technical_test":False}
+        try:
+            overview=client.models.generate_content(model=models[0],contents="Write a 50 to 250 word spoken preview of the following completed episode. Mention the major topics and Deep Dive, without adding any facts or claims. No greeting, date, headings, URLs, em dashes or line breaks. Return only the preview. Episode: "+job["narration"],config=types.GenerateContentConfig(max_output_tokens=1024,temperature=.2)).text
+            overview=" ".join((overview or "").split())
+            if valid_overview(overview):
+                job["overview"]=overview
+                report["overview"]="accepted"
+            else: report["overview"]="fallback: invalid preview"
+        except Exception as e:
+            report["overview"]="fallback: "+str(e)[:200].replace(os.environ["GEMINI_API_KEY"],"[redacted]")
+        print("Overview:",report["overview"],flush=True)
         Path("briefing.json").write_text(json.dumps(job,ensure_ascii=False,indent=2))
         subprocess.run([sys.executable,"validate.py"],check=True)
         report["validated"]=True
