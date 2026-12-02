@@ -2,7 +2,7 @@ name: Beyond the Headlines podcast
 on:
   workflow_dispatch:
   schedule:
-    - cron: '15 19,20 * * *'
+    - cron: '15 19,20,21,22 * * *'
   push:
     branches: [main]
     paths: [briefing.json]
@@ -44,6 +44,12 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('skip='+str(skip).lower(), file=f)
           PY
+      - uses: actions/cache@v5
+        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        with:
+          path: .draft-cache
+          key: draft-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: draft-
       - name: Research and draft new episode
         if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
         env:
@@ -53,6 +59,11 @@ jobs:
           python -m pip install google-genai requests feedparser beautifulsoup4
           python -m py_compile research_pipeline.py research_briefing.py
           python research_briefing.py
+      - uses: actions/cache/save@v5
+        if: failure() && github.event_name != 'push'
+        with:
+          path: .draft-cache
+          key: draft-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload research diagnostics
         if: always() && github.event_name != 'push'
         uses: actions/upload-artifact@v6
