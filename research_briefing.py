@@ -24,6 +24,7 @@ def get(url, data=None, headers=None):
             with urllib.request.urlopen(req,timeout=90) as response:
                 return response.read()
         except Exception as e:
+            print(f"Request failed: {url.split(chr(63))[0]}: {e}", flush=True)
             failures.append({"operation":url.split("?")[0],"attempt":attempt+1,"error":str(e)})
             save()
             if attempt == 2: raise
@@ -73,6 +74,7 @@ def main():
             save()
             return
         except Exception as e:
+            print(f"Draft attempt {attempt+1} failed: {e}", flush=True)
             failures.append({"operation":"draft and validate","attempt":attempt+1,"error":str(e)})
             save()
             prompt+="\nPrevious attempt failed: "+str(e)+". Correct this without inventing facts."
