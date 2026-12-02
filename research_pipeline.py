@@ -185,13 +185,27 @@ def collect():
             ranked=rank(items,prior)
             if k=="Today's Deep Dive" and ranked:
                 candidates=list(pool.map(extract,ranked[:12]))
-                anchor=max(candidates,key=lambda a:(bool(a["body"]),len(a["body"]),a["priority"]))
-                query=anchor["title"]
-                LOG.info("Deep Dive topic: %s",query)
-                extra,report=read_feed(k,"https://news.google.com/rss/search?q="+quote_plus(query+" when:3d")+"&hl=en-US&gl=US&ceid=US:en",now)
-                reports.append(report)
-                related=[a for a in candidates+extra if a["url"]!=anchor["url"] and similarity(a["title"],query)>=.18]
-                selected.extend([anchor]+rank(related,prior)[:9])
+                anchors=sorted(candidates,key=lambda a:(bool(a["body"]),len(a["body"]),a["priority"]),reverse=True)
+                groups=[]
+                for anchor in anchors[:5]:
+                    if not anchor["body"]: continue
+                    if any(similarity(anchor["title"],g[0]["title"])>.45 for g in groups): continue
+                    words=re.findall(r"[A-Za-z0-9]+",anchor["title"])
+                    query=" ".join([w for w in words if w.lower() not in STOP][:6])
+                    LOG.info("Deep Dive candidate: %s; query: %s",anchor["title"],query)
+                    extra,report=read_feed(k,"https://news.google.com/rss/search?q="+quote_plus(query+" when:3d")+"&hl=en-US&gl=US&ceid=US:en",now)
+                    reports.append(report)
+                    related=[a for a in candidates+extra if a["url"]!=anchor["url"] and similarity(a["title"],anchor["title"])>=.18]
+                    group=[anchor]+rank(related,prior)[:9]
+                    if len({a["publisher"] for a in group})>=2:
+                        groups.append(group)
+                    if len(groups)>=3: break
+                groups.sort(key=lambda g:(sum(bool(a.get("body")) for a in g),len({a["publisher"] for a in g}),len(g)),reverse=True)
+                for index,group in enumerate(groups):
+                    for article in group:
+                        selected.append({**article,"deep_topic":index})
+                if not groups:
+                    raise RuntimeError("No Deep Dive topic with multiple publishers")
                 continue
             # Keep up to 10, with diversity rather than 10 copies of a story.
             keep=[]
