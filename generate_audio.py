@@ -5,6 +5,7 @@ import time
 import soundfile as sf
 from kokoro import KPipeline
 from presentation import spoken_script
+from speech_prep import prepare_speech
 
 import json
 import re
@@ -24,6 +25,7 @@ if not text:
     raise ValueError("Empty narration script")
 text = spoken_script(job)
 words = len(text.split())
+text = prepare_speech(text)
 start = time.monotonic()
 output = Path(f"site/episodes/{date}.mp3")
 output.parent.mkdir(parents=True, exist_ok=True)
