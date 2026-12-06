@@ -13,3 +13,7 @@ BTH Publication Watchdog checks today's RSS GUID, audio duration, enclosure URL 
 ## Development
 
 See [IMPROVEMENTS.md](IMPROVEMENTS.md) and the shared private [podcast-toolkit](https://github.com/alfduck77/podcast-toolkit). Test separately before publishing. No paid API fallback without approval.
+
+## Pronunciation and spoken text
+
+Uses the reviewed vendored speech snapshot v0.1.0 from https://github.com/alfduck77/podcast-toolkit/tree/7193cfb8bd2fb0d54bd25b9653b0520bd0a1979b/speech/v0.1.0 . The validated written script and source links are unchanged. Speech preparation applies only to the narration passed to Kokoro, retains am_liam at native speed, and distinguishes sports ERA and US university Notre Dame from unrelated meanings. Run `python -m unittest -v test_speech_prep` for offline regression tests. Dictionary phonemes were listener-approved in GeminiPod; confirm the voice-specific result in normal listening. Update the toolkit and copy reviewed versions deliberately; no private-repo credential or moving runtime dependency.

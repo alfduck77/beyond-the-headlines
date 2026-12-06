@@ -1,0 +1,46 @@
+name: Speech regression checks
+on:
+  push:
+    branches: ['feature/shared-speech-v0.1.0']
+    paths: ['speech_prep.py', 'pronunciation_overrides.json', 'test_speech_prep.py', 'generate_audio.py', '.github/workflows/speech-check.yml']
+  pull_request:
+    paths: ['speech_prep.py', 'pronunciation_overrides.json', 'test_speech_prep.py', 'generate_audio.py', '.github/workflows/speech-check.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile speech_prep.py generate_audio.py
+      - run: python -m unittest -v test_speech_prep
+  liam-sample:
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: kokoro-82m-v1
+      - name: Install existing audio stack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt
+      - name: Render short native-speed sample without publishing
+        run: python speech_sample.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: liam-speech-sample
+          path: speech-sample.mp3
+          retention-days: 7

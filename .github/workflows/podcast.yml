@@ -31,6 +31,8 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+      - name: Offline speech regression tests
+        run: python -m unittest -v test_speech_prep
       - name: Restore previous published episodes
         run: python restore_history.py
       - name: Determine whether to produce a new episode
