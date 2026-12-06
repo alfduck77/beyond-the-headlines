@@ -1,4 +1,4 @@
-"""Shared speech snapshot v0.1.1; derived from GeminiPod speech release 2026-12-06.
+"""Shared speech snapshot v0.1.2; derived from GeminiPod speech release 2026-12-06.
 General-news guards preserve non-sports meanings. Apply once, only to narration.
 """
 import datetime as dt
@@ -113,21 +113,10 @@ def _prepare_speech(text, overrides):
     # Apply once, with word boundaries and longest matching name first.
     names = sorted(overrides, key=len, reverse=True)
     if names:
-        pattern = r"(?<!\w)(?:" + "|".join(re.escape(n) for n in names) + r")(?!\w)"
+        pattern = r"(?<!\w)(?:" + "|".join((r"Notre[ \-‑–]Dame" if n.casefold() == "notre dame" else re.escape(n)) for n in names) + r")(?!\w)"
         lookup = {k.casefold():v for k,v in overrides.items()}
         def override(m):
-            key = m[0].casefold()
-            if key == "notre dame":
-                # Inspect only this occurrence's sentence, not its entire paragraph.
-                # A nearby explicit cathedral/Paris cue wins over sports elsewhere.
-                start = max((x.end() for x in re.finditer(r"[.!?]\s+", text[:m.start()])), default=0)
-                end_match = re.search(r"[.!?](?=\s|$)", text[m.end():])
-                end = m.end() + end_match.start() if end_match else len(text)
-                context = text[start:end]
-                if re.search(r"\b(?:cathedral|Paris|basilica)\b", context, re.I):
-                    return m[0]
-                if not re.search(r"\b(?:football|university|college|Fighting Irish|basketball|playoff|NCAA|campus|South Bend)\b", context, re.I):
-                    return m[0]
+            key = re.sub(r"[-‑–]", " ", m[0].casefold())
             return "["+m[0]+"](/"+lookup[key]["phonemes"]+"/)"
         text = re.sub(pattern, override, text, flags=re.I)
     return text

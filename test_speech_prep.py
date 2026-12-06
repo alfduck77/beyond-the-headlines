@@ -68,7 +68,7 @@ class SpeechReleaseTests(unittest.TestCase):
         self.assertEqual(prepare_speech("The Equal Rights Amendment (ERA) remains debated.",{}),
                          "The Equal Rights Amendment (E R A) remains debated.")
         self.assertEqual(prepare_speech("The ERA amendment was discussed.",{}),"The E R A amendment was discussed.")
-        self.assertEqual(prepare_speech("Notre Dame cathedral reopened in Paris."),"Notre Dame cathedral reopened in Paris.")
+        self.assertEqual(prepare_speech("Notre Dame cathedral reopened in Paris."),"[Notre Dame](/nˈOɾəɹ dˈAm/) cathedral reopened in Paris.")
         self.assertIn("[Notre Dame](",prepare_speech("Notre Dame football won."))
         self.assertEqual(prepare_speech("C$10 and A$20.",{}),"C$10 and A$20.")
     def test_source_unchanged(self):
@@ -87,10 +87,15 @@ class SpeechReleaseTests(unittest.TestCase):
         self.assertIn("[Notre Dame](/nˈOɾəɹ dˈAm/) football", spoken)
         self.assertIn("2.35 E R A.", spoken)
         self.assertIn("or E R A, was debated.", spoken)
-        self.assertIn("Notre Dame cathedral reopened in Paris.", spoken)
-        self.assertEqual(spoken.count("[Notre Dame]("), 1)
+        self.assertIn("[Notre Dame](/nˈOɾəɹ dˈAm/) cathedral reopened in Paris.", spoken)
+        self.assertEqual(spoken.count("[Notre Dame]("), 2)
         self.assertEqual(spoken.count("E R A"), 2)
         self.assertNotIn("earned run average", spoken)
+
+    def test_american_notre_dame_all_contexts(self):
+        for name in ("Notre Dame", "Notre-Dame", "Notre‑Dame", "Notre–Dame"):
+            with self.subTest(name=name):
+                self.assertEqual(prepare_speech(name + " reopened."), "[" + name + "](/nˈOɾəɹ dˈAm/) reopened.")
 
 if __name__=="__main__":
     unittest.main()
