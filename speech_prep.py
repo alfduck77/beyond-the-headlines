@@ -1,4 +1,4 @@
-"""Shared speech snapshot v0.1.0; derived from GeminiPod speech release 2026-12-06.
+"""Shared speech snapshot v0.1.1; derived from GeminiPod speech release 2026-12-06.
 General-news guards preserve non-sports meanings. Apply once, only to narration.
 """
 import datetime as dt
@@ -97,9 +97,8 @@ def _prepare_speech(text, overrides):
     text = re.sub(r"(?<=\d)\s*°\s*F\b", " degrees Fahrenheit", text, flags=re.I)
     text = re.sub(r"(?<=\d)\s*mph\b", " miles per hour", text, flags=re.I)
     text = re.sub(r"(?<=\d)\s*%", " percent", text)
-    if (re.search(r"\b\d+(?:\.\d+)?\s+ERA\b|\b(?:baseball|pitcher|pitching|MLB|earned run average|innings)\b", text, re.I)
-            and not re.search(r"\bequal rights amendment\b", text, re.I)):
-        text = re.sub(r"\bERA\b", "earned run average", text)
+    # Both the baseball statistic and Equal Rights Amendment are initialisms.
+    text = re.sub(r"\bERA\b", "E R A", text)
     text = re.sub(r"\b(NFL|MLB|GDP|CPI|CEO|FBI|SEC|AI|UAW)\b", lambda m: " ".join(m[0]), text)
     text = re.sub(r"(?<![\w$])\$(\d[\d,.]*)\s*(billion|million|trillion|[BMT]\b)", lambda m: m[1]+" "+{"b":"billion","m":"million","t":"trillion"}.get(m[2].lower(),m[2].lower())+" dollars", text, flags=re.I)
     text = re.sub(r"(?<![\w$])\$(\d[\d,]*(?:\.\d+)?)", r"\1 dollars", text)
@@ -111,16 +110,26 @@ def _prepare_speech(text, overrides):
             return m[0]
         return f"{d:%B} {ORDINALS[d.day]}, {d.year}"
     text = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", spoken_date, text)
-    # Notre Dame may mean a cathedral or another institution, not the US university.
-    if ("Notre Dame" in overrides and (not re.search(r"\b(?:football|university|college|Fighting Irish|basketball|playoff|NCAA)\b", text, re.I)
-            or re.search(r"\b(?:cathedral|Paris|basilica)\b", text, re.I))):
-        overrides = {k:v for k,v in overrides.items() if k != "Notre Dame"}
     # Apply once, with word boundaries and longest matching name first.
     names = sorted(overrides, key=len, reverse=True)
     if names:
         pattern = r"(?<!\w)(?:" + "|".join(re.escape(n) for n in names) + r")(?!\w)"
         lookup = {k.casefold():v for k,v in overrides.items()}
-        text = re.sub(pattern, lambda m: "["+m[0]+"](/"+lookup[m[0].casefold()]["phonemes"]+"/)", text, flags=re.I)
+        def override(m):
+            key = m[0].casefold()
+            if key == "notre dame":
+                # Inspect only this occurrence's sentence, not its entire paragraph.
+                # A nearby explicit cathedral/Paris cue wins over sports elsewhere.
+                start = max((x.end() for x in re.finditer(r"[.!?]\s+", text[:m.start()])), default=0)
+                end_match = re.search(r"[.!?](?=\s|$)", text[m.end():])
+                end = m.end() + end_match.start() if end_match else len(text)
+                context = text[start:end]
+                if re.search(r"\b(?:cathedral|Paris|basilica)\b", context, re.I):
+                    return m[0]
+                if not re.search(r"\b(?:football|university|college|Fighting Irish|basketball|playoff|NCAA|campus|South Bend)\b", context, re.I):
+                    return m[0]
+            return "["+m[0]+"](/"+lookup[key]["phonemes"]+"/)"
+        text = re.sub(pattern, override, text, flags=re.I)
     return text
 
 

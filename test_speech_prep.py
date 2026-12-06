@@ -4,7 +4,7 @@ from speech_prep import prepare_speech
 class SpeechReleaseTests(unittest.TestCase):
     def test_speech_units(self):
         self.assertEqual(prepare_speech("32°F, 15 mph, 2.35 ERA, 52%, $2.4B, a 9-3 record.",{}),
-                         "32 degrees Fahrenheit, 15 miles per hour, 2.35 earned run average, 52 percent, 2.4 billion dollars, a record of 9 wins and 3 losses.")
+                         "32 degrees Fahrenheit, 15 miles per hour, 2.35 E R A, 52 percent, 2.4 billion dollars, a record of 9 wins and 3 losses.")
 
     def test_dates_and_dollars(self):
         self.assertEqual(prepare_speech('2026-12-05 and $25.',{}),'December fifth, 2026 and 25 dollars.')
@@ -66,17 +66,31 @@ class SpeechReleaseTests(unittest.TestCase):
 
     def test_general_news_context(self):
         self.assertEqual(prepare_speech("The Equal Rights Amendment (ERA) remains debated.",{}),
-                         "The Equal Rights Amendment (ERA) remains debated.")
-        self.assertEqual(prepare_speech("The ERA amendment was discussed.",{}),"The ERA amendment was discussed.")
+                         "The Equal Rights Amendment (E R A) remains debated.")
+        self.assertEqual(prepare_speech("The ERA amendment was discussed.",{}),"The E R A amendment was discussed.")
         self.assertEqual(prepare_speech("Notre Dame cathedral reopened in Paris."),"Notre Dame cathedral reopened in Paris.")
         self.assertIn("[Notre Dame](",prepare_speech("Notre Dame football won."))
         self.assertEqual(prepare_speech("C$10 and A$20.",{}),"C$10 and A$20.")
     def test_source_unchanged(self):
         original = "The pitcher had a 2.35 ERA. Kelce."
         spoken = prepare_speech(original)
-        self.assertIn("earned run average", spoken)
+        self.assertIn("E R A", spoken)
         self.assertIn("[Kelce](", spoken)
         self.assertEqual(original,"The pitcher had a 2.35 ERA. Kelce.")
+
+    def test_mixed_sample_single_paragraph(self):
+        original = ("Notre Dame football has a strong resume. "
+                    "The pitcher finished with a 2.35 ERA. "
+                    "The Equal Rights Amendment, or ERA, was debated. "
+                    "Notre Dame cathedral reopened in Paris.")
+        spoken = prepare_speech(original)
+        self.assertIn("[Notre Dame](/nˈOɾəɹ dˈAm/) football", spoken)
+        self.assertIn("2.35 E R A.", spoken)
+        self.assertIn("or E R A, was debated.", spoken)
+        self.assertIn("Notre Dame cathedral reopened in Paris.", spoken)
+        self.assertEqual(spoken.count("[Notre Dame]("), 1)
+        self.assertEqual(spoken.count("E R A"), 2)
+        self.assertNotIn("earned run average", spoken)
 
 if __name__=="__main__":
     unittest.main()
