@@ -7,7 +7,8 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '15 19,20,21,22 * * *'
+    - cron: '15 14,15,16,17 * * *'
+      timezone: 'America/Chicago'
   push:
     branches: [main]
     paths: [briefing.json]
@@ -45,7 +46,8 @@ jobs:
           now = datetime.now(ZoneInfo('America/Chicago'))
           history = json.loads(Path('site/history.json').read_text())
           event = os.environ['EVENT']
-          skip = event == 'schedule' and (now.hour < 14 or now.date().isoformat() in history)
+          skip = (event == 'schedule' and now.hour < 14) or (event in ('schedule', 'workflow_dispatch') and now.date().isoformat() in history)
+          print(f'Central date/time: {now.isoformat()}; existing dates: {sorted(history)}; skip={skip}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('skip='+str(skip).lower(), file=f)
           PY
