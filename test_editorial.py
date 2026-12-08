@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
+    History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_assignments, episode_word_bounds, load_history, paragraph_digest,
     numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, section_rundown, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
@@ -153,6 +153,29 @@ class EditorialTests(unittest.TestCase):
                   for row in section_rundown(plan[section])]
         self.assertEqual(len(shared), 1)
         self.assertEqual(set(shared[0]), {"S009", "S010"})
+
+    def test_gemini_rundown_reorders_choices_and_rejects_duplicate_assignments(self):
+        articles = [
+            {"id": f"S{i:03}", "title": title, "category": section,
+             "url": f"https://{host}/news/{i}", **extra}
+            for i, (title, section, host, extra) in enumerate([
+                ("Coastal floods close roads", SECTIONS[0], "bbc.com", {}),
+                ("Court sets new hearing", SECTIONS[1], "npr.org", {}),
+                ("Hospital opens outpatient clinic", SECTIONS[2], "statnews.com", {}),
+                ("Expedition maps canyon", SECTIONS[3], "nasa.gov", {}),
+                ("Electric ferry trials begin", SECTIONS[4], "bbc.com", {"deep_topic": 0}),
+                ("Battery ferry begins testing", SECTIONS[4], "npr.org", {"deep_topic": 0}),
+                ("Airline uses low-carbon fuel", SECTIONS[4], "bbc.com", {"deep_topic": 1}),
+                ("New alternative fuel trial", SECTIONS[4], "npr.org", {"deep_topic": 1}),
+            ])
+        ]
+        candidates = plan_sources(articles, History())
+        votes = [{"lead": f"S{i:03}", "section": section} for i, section in enumerate(SECTIONS[:4])]
+        votes += [{"lead": lead, "section": SECTIONS[-1]} for lead in ("S006", "S004")]
+        _, rundown = episode_assignments(candidates, votes)
+        self.assertEqual([s["deep_topic"] for s in rundown[SECTIONS[-1]]], [1, 0])
+        with self.assertRaisesRegex(ValueError, "repeated story"):
+            episode_assignments(candidates, votes + votes[:1])
 
     def test_primary_story_can_cite_related_reporting_from_a_second_cluster(self):
         sources = {

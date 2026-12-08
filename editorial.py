@@ -177,7 +177,8 @@ def plan_sources(articles, history):
         for item in group:
             key = source_key(item["url"])
             if key not in seen:
-                plan[section].append({**item, "story_cluster": cluster})
+                plan[section].append({**item, "story_cluster": cluster,
+                                      "eligible_sections": sorted(choices)})
                 seen.add(key)
     return plan
 
@@ -194,6 +195,43 @@ def section_rundown(candidates, primary_count=5):
         })
         story["sources"].append(article["id"])
     return list(stories.values())
+
+
+def episode_assignments(plan, selections):
+    """Apply Gemini's ordered picks, preserving unpicked regular stories as alternates."""
+    available = {}
+    for section, candidates in plan.items():
+        by_id = {a["id"]: a for a in candidates}
+        for story in section_rundown(candidates):
+            sources = [by_id[i] for i in story["sources"]]
+            available[story["sources"][0]] = (section, sources)
+    if not isinstance(selections, list):
+        raise ValueError("Gemini did not return story assignments")
+    assigned = {s: [] for s in SECTIONS}
+    counts = {s: 0 for s in SECTIONS}
+    for selection in selections:
+        if not isinstance(selection, dict):
+            raise ValueError("Invalid story assignment")
+        lead, section = selection.get("lead"), selection.get("section")
+        if not isinstance(lead, str) or lead not in available or section not in SECTIONS:
+            raise ValueError("Unknown or repeated story assignment")
+        original, sources = available.pop(lead)
+        if section not in sources[0].get("eligible_sections", [original]):
+            raise ValueError("Story assigned outside its eligible sections")
+        counts[section] += 1
+        if counts[section] > (2 if section == SECTIONS[-1] else 5):
+            raise ValueError("Too many primary stories in a section")
+        assigned[section].extend(sources)
+
+    primary_counts = counts.copy()
+    for original, sources in available.values():
+        assigned[original].extend(sources)
+        counts[original] += 1
+    for section in SECTIONS:
+        if primary_counts[section] < min(2 if section == SECTIONS[-1] else 4, counts[section]) or not counts[section]:
+            raise ValueError(f"Too few stories assigned to {section}")
+    rundown = {s: section_rundown(assigned[s], primary_counts[s]) for s in SECTIONS}
+    return assigned, rundown
 
 
 def primary_story_cluster(source_ids, sources, covered):
