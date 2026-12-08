@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, section_minimum, cross_desk_repeat, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
+    History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
     paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
@@ -33,6 +33,14 @@ MORE_DETAIL = [
 
 
 class EditorialTests(unittest.TestCase):
+    def test_story_retry_distinguishes_repeat_from_unverified_citation(self):
+        failures, blocked = {}, set()
+        record_story_failure(1, failures, blocked, repeat=True)
+        record_story_failure(2, failures, blocked)
+        self.assertEqual(blocked, {1})
+        record_story_failure(2, failures, blocked)
+        self.assertEqual(blocked, {1, 2})
+
     def test_december_8_government_exhausted_while_episode_length_is_feasible(self):
         later = [500, 500, 750]
         self.assertLessEqual(section_minimum(500, 503, later, True), 402)

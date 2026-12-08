@@ -6,7 +6,7 @@ from pathlib import Path
 import hashlib
 import logging
 from editorial import (
-    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum,
+    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum, record_story_failure,
     load_history, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from research_pipeline import collect, manifest, similarity, source_key
@@ -86,19 +86,20 @@ even if a new source, angle, or section emphasizes different details.
         if not isinstance(verdict, dict) or verdict.get("paragraph") != index:
             raise ValueError("Misordered editorial review")
         try:
+            # Only approving a paragraph requires positive evidence quotations.
+            topic, = check_review(
+                {"verdicts": [{**verdict, "paragraph": 1}]}, [paragraph], sources, section,
+                {t["date"] for t in history.topics}, {1: possible_matches.get(index)},
+            )
             excerpts = verdict.get("evidence_quotes")
             passages = [" ".join(str(sources[i].get(key, "")).split()).casefold()
                         for i in paragraph["sources"] for key in ("title","summary","body")]
             if not excerpts or not all(isinstance(q, str) and len(q.split()) >= 4 and
                     any(" ".join(q.split()).casefold() in passage for passage in passages) for q in excerpts):
                 raise ValueError("Review lacks verifiable quotations from the cited evidence")
-            topic, = check_review(
-                {"verdicts": [{**verdict, "paragraph": 1}]}, [paragraph], sources, section,
-                {t["date"] for t in history.topics}, {1: possible_matches.get(index)},
-            )
-            results.append((topic, ""))
+            results.append((topic, "", False))
         except ValueError as exc:
-            results.append((None, str(exc)))
+            results.append((None, str(exc), verdict.get("status") == "repeat"))
     return results
 
 
@@ -167,21 +168,19 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "version": 9,
+                "history": history.topics, "version": 10,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
-            previous_error=""
             active_topic = None
-            skipped=set()
             for topic,model in [(t,m) for t in topics for m in models for _ in range(3 if "lite" in m else 1)]:
                 if active_topic != topic:
                     kept = []
                     blocked = set()
+                    story_failures = {}
                     active_topic = topic
-                    skipped=set(); previous_error=""; feedback=""
+                    feedback=""
                     print("Trying topic group",section,topic,flush=True)
                 sources={i:a for i,a in all_sources.items() if a.get("deep_topic",0)==topic}
-                if model in skipped: continue
                 deep_dive = section == "Today's Deep Dive"
                 if deep_dive and len({a["publisher"] for a in sources.values()}) < 2:
                     continue
@@ -248,23 +247,28 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                         if not isinstance(clean,str) or len(clean.split()) < MIN_PARAGRAPH_WORDS or any(
                             x in clean for x in ("—", "http://", "https://", "\n")) or REF.search(clean) or nums(clean)-allowed:
                             reasons.append("Draft failed text or numerical evidence check")
-                            if not deep_dive: blocked.add(sources[refs[0]]["story_cluster"])
+                            if not deep_dive:
+                                record_story_failure(sources[refs[0]]["story_cluster"], story_failures, blocked)
+                            reasons[-1] = refs[0] + ": " + reasons[-1]
                             continue
                         repaired.append({"text":clean.strip(), "sources":list(dict.fromkeys(refs))})
                     existing = accepted_paragraphs + [("", section, tokens(p["text"])) for p, _ in kept]
                     reviews = review_section(client, model, section, repaired, sources, history,
                         accepted_topics + [t for _, t in kept]) if repaired else []
-                    for paragraph, (verdict, reason) in zip(repaired, reviews):
+                    for paragraph, (verdict, reason, editorial_repeat) in zip(repaired, reviews):
+                        primary = paragraph["sources"][0]
                         repeats = check_paragraphs([paragraph["text"]], history, existing)
-                        if not deep_dive:
-                            blocked.add(sources[paragraph["sources"][0]]["story_cluster"])
                         previous_desk = cross_desk_repeat(paragraph["text"], section, desk_paragraphs)
                         if previous_desk:
-                            reasons.append("Repeated reporting from "+previous_desk)
-                            continue
+                            repeats.append("Repeated reporting from "+previous_desk)
                         if reason or repeats:
-                            reasons.append(reason or repeats[0])
+                            reasons.append(primary + ": " + (repeats[0] if repeats else reason))
+                            if not deep_dive:
+                                record_story_failure(sources[primary]["story_cluster"], story_failures, blocked,
+                                                     repeat=bool(repeats) or editorial_repeat)
                             continue
+                        if not deep_dive:
+                            blocked.add(sources[primary]["story_cluster"])
                         size = len(paragraph["text"].split())
                         if kept_words + size > round(base * 1.08):
                             reasons.append("Paragraph exceeds remaining section space")
@@ -306,10 +310,8 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     feedback=str(e)[:500].replace(os.environ["GEMINI_API_KEY"],"[redacted]")
                     if checkpoint.exists() and cached.get("fingerprint")==fingerprint and cached.get("topic",0)==topic: checkpoint.unlink()
                     if isinstance(e,ValueError):
-                        signature=(model,str(e).split(";")[0])
-                        if signature==previous_error: skipped.add(model)
-                        previous_error=signature
-                        feedback="Fix the following editorial problem in a fresh draft: "+feedback
+                        feedback=("Use fresh stories or rewrite only candidates still in Evidence. "
+                                  "Remove unsupported details and use a citation that directly supports the text. " + feedback)
                     else:
                         feedback="Previous API request failed; generate from evidence."
                     entry.update(status="failed",error=str(e)[:500].replace(os.environ["GEMINI_API_KEY"],"[redacted]"))

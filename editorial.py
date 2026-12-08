@@ -23,6 +23,13 @@ def section_minimum(target, earlier_words, later_targets, regular_pool_exhausted
     return max(preferred, MIN_EPISODE_WORDS - earlier_words - sum(later_targets))
 
 
+def record_story_failure(cluster, failures, blocked, *, repeat=False):
+    """Allow a single rewrite of an unverified story and drop confirmed repeats."""
+    failures[cluster] = failures.get(cluster, 0) + 1
+    if repeat or failures[cluster] >= 2:
+        blocked.add(cluster)
+
+
 def episode_word_bounds(job):
     if job.get("technical_test") is True and job["date"] == "2026-12-01":
         return 60, 250
