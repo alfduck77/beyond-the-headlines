@@ -6,7 +6,7 @@ from pathlib import Path
 import hashlib
 import logging
 from editorial import (
-    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat,
+    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum,
     load_history, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from research_pipeline import collect, manifest, similarity, source_key
@@ -145,7 +145,9 @@ def main():
         deep_options = plan["Today's Deep Dive"]
         first_group = deep_options[0]["deep_topic"] if deep_options else None
         reserved = [a for a in deep_options if a["deep_topic"] == first_group]
-        for section, base in SECTIONS.items():
+        body_words = 0
+        targets = list(SECTIONS.values())
+        for desk_index, (section, base) in enumerate(SECTIONS.items()):
             candidates = plan[section]
             if section == "Today's Deep Dive":
                 candidates = [
@@ -165,7 +167,7 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "version": 8,
+                "history": history.topics, "version": 9,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
             previous_error=""
@@ -271,7 +273,10 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                         kept_words += size
                         existing.append(("", section, tokens(paragraph["text"])))
                     entry.update(retained_words=kept_words, rejected=reasons)
-                    if kept_words < round(base * .91):
+                    exhausted = not deep_dive and all(
+                        a["story_cluster"] in blocked for a in sources.values())
+                    minimum = section_minimum(base, body_words, targets[desk_index+1:], exhausted)
+                    if kept_words < minimum:
                         raise ValueError(f"Retained {kept_words} reviewed words. Supply fresh evidence for the remaining {base-kept_words} words. " + " ".join(reasons)[:200])
                     repaired = [p for p, _ in kept]
                     reviewed = [t for _, t in kept]
@@ -288,6 +293,7 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     written.append("## "+section+"\n\n"+"\n\n".join(w))
                     narration.append(section+"\n\n"+"\n\n".join(n))
                     desk_paragraphs.extend((section, text) for text in n)
+                    body_words += count
                     accepted_topics.extend(reviewed)
                     accepted_paragraphs.extend(("", section, tokens(p)) for p in n)
                     used_sources.update({i: sources[i] for i in ids})

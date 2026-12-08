@@ -15,6 +15,14 @@ MAX_EPISODE_WORDS = 3000
 MIN_EPISODE_WORDS = 2500
 
 
+def section_minimum(target, earlier_words, later_targets, regular_pool_exhausted):
+    """Allow an exhausted desk to share the production word budget with later desks."""
+    preferred = round(target * .91)
+    if regular_pool_exhausted:
+        preferred = MIN_PARAGRAPH_WORDS
+    return max(preferred, MIN_EPISODE_WORDS - earlier_words - sum(later_targets))
+
+
 def episode_word_bounds(job):
     if job.get("technical_test") is True and job["date"] == "2026-12-01":
         return 60, 250

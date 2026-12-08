@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, cross_desk_repeat, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
+    History, section_minimum, cross_desk_repeat, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
     paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
@@ -33,6 +33,14 @@ MORE_DETAIL = [
 
 
 class EditorialTests(unittest.TestCase):
+    def test_december_8_government_exhausted_while_episode_length_is_feasible(self):
+        later = [500, 500, 750]
+        self.assertLessEqual(section_minimum(500, 503, later, True), 402)
+        self.assertGreater(section_minimum(500, 503, later, False), 402)
+        self.assertEqual(section_minimum(750, 1830, [], False), 682)
+        self.assertEqual(section_minimum(750, 1780, [], False), 720)
+        self.assertGreater(section_minimum(500, 300, later, True), 402)
+
     def test_december_8_different_angles_on_same_event(self):
         examples = json.loads((FIXTURES / "dec8-cross-desk.json").read_text())
         world, government, science, deep = examples
