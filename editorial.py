@@ -30,6 +30,23 @@ def record_story_failure(cluster, failures, blocked, *, repeat=False):
         blocked.add(cluster)
 
 
+def numbered_passages(article):
+    """Number the source fields and consecutive chunks of article text."""
+    body = str(article.get("body", "")).split()
+    chunks = [str(article.get(key, "")) for key in ("title", "summary")]
+    chunks.extend(" ".join(body[start:start + 85]) for start in range(0, len(body), 85))
+    return {f'{article["id"]}:{index}': text.strip()
+            for index, text in enumerate(chunks, 1) if text.strip()}
+
+
+def verified_passage_ids(selected, cited, evidence):
+    allowed = {key for source_id in cited for key in evidence[source_id]}
+    if not isinstance(selected, list) or not selected or any(
+            not isinstance(key, str) or key not in allowed for key in selected):
+        raise ValueError("Review did not select valid passages from the paragraph's cited articles")
+    return list(dict.fromkeys(selected))
+
+
 def episode_word_bounds(job):
     if job.get("technical_test") is True and job["date"] == "2026-12-01":
         return 60, 250

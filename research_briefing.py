@@ -7,7 +7,7 @@ import hashlib
 import logging
 from editorial import (
     MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum, record_story_failure,
-    load_history, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
+    numbered_passages, verified_passage_ids, load_history, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from research_pipeline import collect, manifest, similarity, source_key
 from presentation import valid_overview
@@ -19,7 +19,7 @@ REF=re.compile(r"\[(S\d{3})\]")
 NUM=re.compile(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?")
 def nums(s): return {x.replace(",","") for x in NUM.findall(REF.sub("",s))}
 def review_section(client, model, section, paragraphs, sources, history, accepted):
-    evidence = {i: sources[i] for p in paragraphs for i in p["sources"]}
+    evidence = {i: numbered_passages(sources[i]) for p in paragraphs for i in p["sources"]}
     covered = [{k: t[k] for k in ("date", "section", "topic")} for t in history.topics]
     today = [{"section": t["section"], "topic": t["topic"]} for t in accepted]
     possible_matches = possible_follow_ups(paragraphs, history)
@@ -41,9 +41,12 @@ For all other sections, each paragraph should cover a distinct development.
 Return JSON with a verdicts array in input order. Each verdict has paragraph
 (1-based integer), status (new_story, new_development, repeat, or unsupported),
 topic (specific description, max 18 words), reason (max 15 words), and previous_date (YYYY-MM-DD
-from the coverage list if new_development, otherwise empty). Reject uncertain support. For every paragraph return evidence_quotes, a list of exact
-verbatim excerpts copied from its cited articles. Cover the concrete claims in every
-sentence, including details in the final sentence. If a technical explanation or
+from the coverage list if new_development, otherwise empty).
+For an approved paragraph, return supporting_passages containing the exact passage
+IDs, for example S001:3. Select only from articles cited in that paragraph, and
+select enough passages to support every material claim, including the last sentence.
+If any material claim lacks support, return unsupported. For rejected paragraphs
+use an empty array. If a technical explanation or
 implication is plausible but absent from the supplied text, mark unsupported.
 Compare every paragraph against accepted_today for the same specific event,
 even if a new source, angle, or section emphasizes different details.
@@ -67,10 +70,10 @@ even if a new source, angle, or section emphasizes different details.
                                 "status": {"type": "STRING", "enum": ["new_story", "new_development", "repeat", "unsupported"]},
                                 "topic": {"type": "STRING"},
                                 "reason": {"type": "STRING"},
-                                "evidence_quotes": {"type":"ARRAY", "items":{"type":"STRING"}},
+                                "supporting_passages": {"type":"ARRAY", "items":{"type":"STRING"}},
                                 "previous_date": {"type": "STRING"},
                             },
-                            "required": ["paragraph", "status", "topic", "reason", "previous_date", "evidence_quotes"],
+                            "required": ["paragraph", "status", "topic", "reason", "previous_date", "supporting_passages"],
                         },
                     },
                 },
@@ -86,17 +89,13 @@ even if a new source, angle, or section emphasizes different details.
         if not isinstance(verdict, dict) or verdict.get("paragraph") != index:
             raise ValueError("Misordered editorial review")
         try:
-            # Only approving a paragraph requires positive evidence quotations.
+            # Only approving a paragraph requires supporting passages.
             topic, = check_review(
                 {"verdicts": [{**verdict, "paragraph": 1}]}, [paragraph], sources, section,
                 {t["date"] for t in history.topics}, {1: possible_matches.get(index)},
             )
-            excerpts = verdict.get("evidence_quotes")
-            passages = [" ".join(str(sources[i].get(key, "")).split()).casefold()
-                        for i in paragraph["sources"] for key in ("title","summary","body")]
-            if not excerpts or not all(isinstance(q, str) and len(q.split()) >= 4 and
-                    any(" ".join(q.split()).casefold() in passage for passage in passages) for q in excerpts):
-                raise ValueError("Review lacks verifiable quotations from the cited evidence")
+            topic["supporting_passages"] = verified_passage_ids(
+                verdict.get("supporting_passages"), paragraph["sources"], evidence)
             results.append((topic, "", False))
         except ValueError as exc:
             results.append((None, str(exc), verdict.get("status") == "repeat"))
@@ -168,7 +167,7 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "version": 10,
+                "history": history.topics, "version": 11,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
             active_topic = None

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from editorial import (
     History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
-    paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
+    numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
 
@@ -33,6 +33,16 @@ MORE_DETAIL = [
 
 
 class EditorialTests(unittest.TestCase):
+    def test_numbered_passages_must_come_from_the_paragraph_citations(self):
+        article = {"id": "S001", "title": "Patients monitored", "body": "A measured outcome."}
+        evidence = {"S001": numbered_passages(article),
+                    "S002": numbered_passages({**article, "id": "S002"})}
+        self.assertEqual(evidence["S001"]["S001:3"], "A measured outcome.")
+        self.assertEqual(verified_passage_ids(["S001:3"], ["S001"], evidence), ["S001:3"])
+        for ids in ([], ["S001:2"], ["S002:3"], ["S001:99"], [1]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                verified_passage_ids(ids, ["S001"], evidence)
+
     def test_story_retry_distinguishes_repeat_from_unverified_citation(self):
         failures, blocked = {}, set()
         record_story_failure(1, failures, blocked, repeat=True)
