@@ -26,7 +26,7 @@ def main():
         client=genai.Client(api_key=os.environ["GEMINI_API_KEY"],http_options=types.HttpOptions(timeout=90000))
         models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
         print("Starting research",flush=True)
-        snapshot=Path(".draft-cache")/today/"evidence.json"
+        snapshot=Path(".draft-cache")/today/"publisher-evidence-v2.json"
         if os.environ.get("FRESH_DRAFT")=="true":
             import shutil
             shutil.rmtree(snapshot.parent,ignore_errors=True)
