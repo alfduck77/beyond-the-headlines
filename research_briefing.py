@@ -448,8 +448,9 @@ def main():
     Path(".draft-cache").mkdir(exist_ok=True)
     def save(): Path("research-diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
     try:
-        client = PacedGemini(genai.Client(
-            api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(timeout=90000)).models)
+        sdk_client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(timeout=90000))
+        client = PacedGemini(sdk_client.models)
         models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
         print("Starting research",flush=True)
         history = load_history(today)
