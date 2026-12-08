@@ -9,6 +9,7 @@ on:
       - validate.py
       - update_feed.py
       - test_editorial.py
+      - test_story_recovery.py
       - test_fixtures/editorial/**
       - .github/workflows/editorial-check.yml
       - .github/workflows/podcast.yml
@@ -25,4 +26,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m py_compile editorial.py research_briefing.py research_pipeline.py validate.py update_feed.py generate_audio.py
+      - run: python -m pip install beautifulsoup4
       - run: python -m unittest discover -v
