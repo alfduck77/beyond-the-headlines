@@ -8,7 +8,7 @@ from pathlib import Path
 
 from editorial import (
     History, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
-    paragraphs_from_markdown, plan_sources, tokens,
+    paragraphs_from_markdown, plan_sources, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
 
@@ -64,6 +64,17 @@ class EditorialTests(unittest.TestCase):
         ]
         plan = plan_sources(articles, History(sources={("npr.org", "/older", ())}))
         self.assertEqual([a["id"] for candidates in plan.values() for a in candidates], ["S002"])
+
+    def test_primary_story_can_cite_related_reporting_from_a_second_cluster(self):
+        sources = {
+            "S031": {"story_cluster": 1},  # The telescope's initial images
+            "S035": {"story_cluster": 2},  # A detailed account of one of those images
+            "S039": {"story_cluster": 3},  # A separate instrument milestone
+        }
+        self.assertEqual(primary_story_cluster(["S031", "S035"], sources, set()), 1)
+        self.assertEqual(primary_story_cluster(["S039"], sources, {1}), 3)
+        with self.assertRaisesRegex(ValueError, "repeats a story cluster"):
+            primary_story_cluster(["S031"], sources, {1})
 
     def test_review_rejects_unsupported_citations_and_incomplete_verdicts(self):
         paragraph = {"text": CLEAN_PARAGRAPHS[0], "sources": ["S001"]}

@@ -120,6 +120,14 @@ def plan_sources(articles, history):
     return plan
 
 
+def primary_story_cluster(source_ids, sources, covered):
+    """The first source assigns a story; related citations may span headline clusters."""
+    cluster = sources[source_ids[0]]["story_cluster"]
+    if cluster in covered:
+        raise ValueError("The first citation repeats a story cluster; give each primary story one paragraph")
+    return cluster
+
+
 def check_paragraphs(paragraphs, history, accepted=()):
     """Return all repeats with their original location, including repaired text."""
     errors = []

@@ -7,7 +7,7 @@ import hashlib
 import logging
 from editorial import (
     MAX_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review,
-    load_history, plan_sources, tokens,
+    load_history, plan_sources, primary_story_cluster, tokens,
 )
 from research_pipeline import collect, manifest, similarity, source_key
 from presentation import valid_overview
@@ -35,7 +35,7 @@ Paragraphs may build on each other within the Deep Dive without restating facts.
 For all other sections, each paragraph should cover a distinct development.
 Return JSON with a verdicts array in input order. Each verdict has paragraph
 (1-based integer), status (new_story, new_development, repeat, or unsupported),
-topic (specific description, max 18 words), reason, and previous_date (YYYY-MM-DD
+topic (specific description, max 18 words), reason (max 15 words), and previous_date (YYYY-MM-DD
 from the coverage list if new_development, otherwise empty). Reject uncertain support.
 """
     response = client.models.generate_content(
@@ -44,7 +44,27 @@ from the coverage list if new_development, otherwise empty). Reject uncertain su
             "previous_coverage": covered, "accepted_today": today,
         }, ensure_ascii=False),
         config=types.GenerateContentConfig(
-            max_output_tokens=4096, temperature=0, response_mime_type="application/json",
+            max_output_tokens=8192, temperature=0, response_mime_type="application/json",
+            response_schema={
+                "type": "OBJECT",
+                "properties": {
+                    "verdicts": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "paragraph": {"type": "INTEGER"},
+                                "status": {"type": "STRING", "enum": ["new_story", "new_development", "repeat", "unsupported"]},
+                                "topic": {"type": "STRING"},
+                                "reason": {"type": "STRING"},
+                                "previous_date": {"type": "STRING"},
+                            },
+                            "required": ["paragraph", "status", "topic", "reason", "previous_date"],
+                        },
+                    },
+                },
+                "required": ["verdicts"],
+            },
         ),
     )
     return check_review(
@@ -107,7 +127,7 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "version": 5,
+                "history": history.topics, "version": 6,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
             previous_error=""
@@ -133,8 +153,12 @@ def main():
                 try:
                     prompt = f"""Write ONLY {section}. Aim for up to {target} words as evidence permits.
 A short section is welcome. Skip unsupported or stale stories and never fill space.
-Use one paragraph per distinct story, citing only evidence for that story. For the
-Deep Dive, use several distinct paragraphs on one coherent topic. Use only
+Use one paragraph per distinct story, citing only evidence for that story.
+For the regular sections, put the primary evidence ID first and use each
+primary story_cluster only once. Include up to two additional IDs only when they
+directly support material claims in that paragraph. Related secondary evidence
+can come from another headline cluster. Do not split one development into
+several paragraphs. For the Deep Dive, use several distinct paragraphs on one coherent topic. Use only
 supported material and attribute claims. No headings, em dashes, URLs or Markdown.
 Use digits for numbers, only if the exact number is present in cited evidence.
 Avoid business, markets, higher education, AI, Royals and Chiefs. Cover a
@@ -157,13 +181,11 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     repaired=[]
                     drafted_clusters=set()
                     for p in paragraphs:
-                        refs = set(p["sources"])
+                        source_ids = p["sources"]
+                        refs = set(source_ids)
                         if not refs or refs-set(sources): raise ValueError("Missing or invalid paragraph source IDs")
                         if not deep_dive:
-                            paragraph_clusters = {sources[i]["story_cluster"] for i in refs}
-                            if len(paragraph_clusters) != 1 or paragraph_clusters & drafted_clusters:
-                                raise ValueError("Each story cluster belongs in one paragraph; use only related sources")
-                            drafted_clusters.update(paragraph_clusters)
+                            drafted_clusters.add(primary_story_cluster(source_ids, sources, drafted_clusters))
                         clean = p["text"].strip()
                         if REF.search(clean) or "—" in clean or "http://" in clean or "https://" in clean: raise ValueError("Forbidden punctuation or URL")
                         allowed=set().union(*(nums(" ".join(str(sources[i].get(k,"")) for k in ("title","summary","body","published"))) for i in refs))
@@ -175,10 +197,10 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                             if not clean or nums(clean)-allowed or "—" in clean or "http://" in clean or "https://" in clean or REF.search(clean): raise ValueError("Paragraph repair failed for unsupported numbers "+str(bad))
                         if len(clean.split()) < MIN_PARAGRAPH_WORDS or "\n" in clean:
                             raise ValueError(f"Each story paragraph needs at least {MIN_PARAGRAPH_WORDS} words and no embedded line breaks")
-                        repaired.append({"text":clean,"sources":sorted(refs)})
+                        repaired.append({"text": clean, "sources": list(dict.fromkeys(source_ids))})
                         ids.update(refs)
                         n.append(clean)
-                        w.append(clean+" "+" ".join("[Source]("+sources[i]["url"]+")" for i in sorted(refs)))
+                        w.append(clean+" "+" ".join("[Source]("+sources[i]["url"]+")" for i in repaired[-1]["sources"]))
                     count=len(" ".join(n).split())
                     if not n or count > round(base * 1.08):
                         raise ValueError(f"Section word count {count}; use 1 or more substantive paragraphs and at most {round(base * 1.08)} words")
