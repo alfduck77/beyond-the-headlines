@@ -12,16 +12,13 @@ from research_pipeline import similarity, source_key, terms
 SOURCE_LINK = re.compile(r"\[Source\]\((https?://[^\s)]+)\)")
 MIN_PARAGRAPH_WORDS = 35
 MAX_EPISODE_WORDS = 3000
-# The publication watchdog requires at least 120 seconds of audio, and the
-# audio validator allows narration up to 250 words per minute.
-MIN_REVIEWED_EPISODE_WORDS = 500
+MIN_EPISODE_WORDS = 2500
 
 
 def episode_word_bounds(job):
     if job.get("technical_test") is True and job["date"] == "2026-12-01":
         return 60, 250
-    minimum = MIN_REVIEWED_EPISODE_WORDS if job.get("editorial_topics") else 2500
-    return minimum, MAX_EPISODE_WORDS
+    return MIN_EPISODE_WORDS, MAX_EPISODE_WORDS
 
 
 def paragraphs_from_markdown(text):

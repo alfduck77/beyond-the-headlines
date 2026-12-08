@@ -1,0 +1,43 @@
+name: Publisher source research check
+on:
+  push:
+    branches: [research/expand-publisher-sources]
+    paths:
+      - research_pipeline.py
+      - test_publisher_sources.py
+      - .github/workflows/publisher-research-check.yml
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests feedparser beautifulsoup4
+      - run: python -m unittest discover -v
+      - name: Collect and inspect fresh reporting
+        shell: python
+        run: |
+          import sys
+          sys.path.insert(0, ".")
+          from collections import Counter,defaultdict
+          import research_pipeline as p
+          articles, feeds = p.collect()
+          print('FEEDS',len(feeds),Counter(f['status'] for f in feeds))
+          for f in sorted(feeds,key=lambda f:f["url"]):
+              print("FEED",f['url'],f['status'],f['eligible'],f.get('error','')[:140])
+          for key in p.FEEDS:
+              rows=[a for a in articles if a["category"]==key]
+              good=[a for a in rows if len(a["body"].split())>=80]
+              print("DESK",key,len(rows),'readable',len(good),'publishers',len({p.publisher(a) for a in good}))
+          groups=defaultdict(list)
+          for a in articles:
+              if 'deep_topic' in a: groups[a['deep_topic']].append(a)
+          for topic,rows in groups.items():
+              print("DEEP",topic,[(p.publisher(a),a['title']) for a in rows])

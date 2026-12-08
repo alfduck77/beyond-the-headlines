@@ -122,11 +122,11 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(topics[0]["paragraph_sha256"], paragraph_digest(paragraph["text"]))
 
     def test_audio_and_script_share_reviewed_and_legacy_word_limits(self):
-        self.assertEqual(episode_word_bounds({"date": "2026-12-07", "editorial_topics": [{}]}), (500, 3000))
+        self.assertEqual(episode_word_bounds({"date": "2026-12-07", "editorial_topics": [{}]}), (2500, 3000))
         self.assertEqual(episode_word_bounds({"date": "2026-12-07"}), (2500, 3000))
         self.assertEqual(episode_word_bounds({"date": "2026-12-01", "technical_test": True}), (60, 250))
 
-    def test_pre_audio_validator_accepts_short_brief_and_binds_review_to_text(self):
+    def test_pre_audio_validator_requires_full_length_and_binds_review_to_text(self):
         clean = [f"{summary} {detail}" for summary, detail in zip(CLEAN_PARAGRAPHS, MORE_DETAIL)]
         urls = [f"https://npr.org/story-{i}" for i in range(len(SECTIONS))]
 
@@ -154,6 +154,9 @@ class EditorialTests(unittest.TestCase):
                 return subprocess.run([sys.executable, str(ROOT / "validate.py")],
                                       cwd=tmp, capture_output=True, text=True)
 
+            short = validate(job(clean))
+            self.assertIn("outside 2500 to 3000", short.stderr)
+            clean[:] = [" ".join((p.split() * 16)[:520]) for p in clean]
             accepted = validate(job(clean))
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
             duplicate = validate(job([clean[0], *clean[:-1]]))
