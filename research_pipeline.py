@@ -74,7 +74,7 @@ FEEDS = {
 FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
 HEADERS = {"User-Agent":"Mozilla/5.0 (compatible; BeyondTheHeadlines/2.0)"}
 ALLOWED_DOMAINS = (
-    "abcnews.go.com", "aljazeera.com", "arstechnica.com", "bbc.co.uk", "bbc.com", "bbci.co.uk",
+    "abcnews.com", "abcnews.go.com", "aljazeera.com", "arstechnica.com", "bbc.co.uk", "bbc.com", "bbci.co.uk",
     "carbonbrief.org", "cbsnews.com", "cdc.gov", "courthousenews.com", "csmonitor.com",
     "dw.com", "e360.yale.edu", "eia.gov", "grist.org", "icij.org", "independent.co.uk",
     "insideclimatenews.org", "justice.gov", "kffhealthnews.org", "medpagetoday.com",
