@@ -93,8 +93,18 @@ def canonical(url):
     p = urlsplit(url)
     if p.scheme not in ("http","https") or not p.hostname:
         return ""
-    q = [(k,v) for k,v in parse_qsl(p.query) if not k.startswith("utm_") and k not in ("fbclid","gclid")]
+    tracking = {"fbclid", "gclid", "at_medium", "at_campaign", "at_link_id",
+                "at_link_type", "at_ptr_name", "at_format", "at_bbc_team"}
+    q = [(k, v) for k, v in parse_qsl(p.query) if not k.startswith("utm_") and k not in tracking]
     return urlunsplit((p.scheme,p.netloc.lower(),p.path.rstrip("/"),urlencode(q),""))
+
+
+def source_key(url):
+    parsed = urlsplit(canonical(url))
+    host = (parsed.hostname or "").removeprefix("www.")
+    if host == "bbc.co.uk":
+        host = "bbc.com"
+    return (host, parsed.path, tuple(sorted(parse_qsl(parsed.query))))
 
 
 def date_of(entry):
@@ -314,7 +324,7 @@ def deep_candidates(articles, prior, pool, cache):
     return [a for group in groups for a in group]
 
 
-def collect():
+def collect(excluded_sources=()):
     now=dt.datetime.now(dt.timezone.utc)
     prior=previous_titles()
     articles={k:[] for k in FEEDS}
@@ -323,14 +333,14 @@ def collect():
         tasks=[pool.submit(read_feed,k,u,now) for k,urls in FEEDS.items() for u in urls]
         for task in cf.as_completed(tasks):
             items,report=task.result()
-            articles[report["category"]].extend(items)
+            articles[report["category"]].extend(item for item in items if source_key(item["url"]) not in excluded_sources)
             reports.append(report)
         for k in FEEDS:
             if k=="Today's Deep Dive": continue
             if sum(a["age_hours"]<=24 for a in articles[k])<6 or len({a["publisher"] for a in articles[k]})<3:
                 url=f"https://news.google.com/rss/search?q={FALLBACK[k].replace(chr(38), chr(37)+chr(50)+chr(54))}+when:3d&hl=en-US&gl=US&ceid=US:en"
                 items,report=read_feed(k,url,now)
-                articles[k].extend(items)
+                articles[k].extend(item for item in items if source_key(item["url"]) not in excluded_sources)
                 reports.append(report)
         selected = []
         for desk, items in articles.items():
