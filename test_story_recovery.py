@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from editorial import History, paragraph_digest
 
@@ -33,11 +33,10 @@ class StoryRecoveryTests(unittest.TestCase):
             (400, "API_KEY_INVALID", "credentials"),
             (401, "", "credentials"),
             (429, "GenerateRequestsPerDayPerProject", "quota"),
-            (429, "", "quota"),
         ]:
             with self.subTest(code=code, details=details), self.assertRaisesRegex(pipeline.GeminiBlocked, message):
                 pipeline.retryable_gemini_error(SimpleNamespace(code=code, details=details))
-        for code, details in [(429, "GenerateRequestsPerMinutePerProject"), (503, ""), (504, "")]:
+        for code, details in [(429, ""), (429, "GenerateRequestsPerMinutePerProject"), (503, ""), (504, "")]:
             self.assertTrue(pipeline.retryable_gemini_error(SimpleNamespace(code=code, details=details)))
         self.assertFalse(pipeline.retryable_gemini_error(SimpleNamespace(code=404)))
         self.assertTrue(pipeline.retryable_gemini_error(pipeline.TransportError("timeout")))
@@ -64,10 +63,38 @@ class StoryRecoveryTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 review.reset_mock(side_effect=True)
                 review.side_effect = ProviderError(429)
+                review.side_effect.details = "GenerateRequestsPerDayPerProject"
                 with self.assertRaisesRegex(pipeline.GeminiBlocked, "quota"):
                     pipeline.review_saved_draft(*args)
                 self.assertEqual(review.call_count, 1)
                 self.assertEqual(json.loads(path.read_text())["paragraphs"], paragraphs)
+
+    def test_request_pacing_and_single_61_second_retry(self):
+        pipeline = load_pipeline()
+
+        class RateLimit(Exception):
+            code = 429
+
+        models = Mock()
+        models.generate_content.side_effect = ["first", RateLimit(), "second", RateLimit(), RateLimit()]
+        clock = [0]
+        pauses = []
+
+        def sleep(delay):
+            pauses.append(delay)
+            clock[0] += delay
+
+        with patch.object(pipeline.genai.errors, "APIError", RateLimit), \
+                patch.object(pipeline.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(pipeline.time, "sleep", side_effect=sleep):
+            paced = pipeline.PacedGemini(models)
+            self.assertEqual(paced.generate_content(contents="first"), "first")
+            self.assertEqual(paced.generate_content(contents="second"), "second")
+            with self.assertRaisesRegex(pipeline.GeminiBlocked, "61-second"):
+                paced.generate_content(contents="third")
+        self.assertEqual(pauses, [6, 61, 6, 61])
+        self.assertEqual([call.kwargs["contents"] for call in models.generate_content.call_args_list],
+                         ["first", "second", "second", "third", "third"])
 
     def test_retry_loads_approved_story_and_reviews_saved_draft(self):
         pipeline = load_pipeline()

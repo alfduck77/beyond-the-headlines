@@ -240,6 +240,47 @@ def episode_assignments(plan, selections):
     return assigned, rundown
 
 
+def related_displacement_reports(first, second):
+    """Group complementary coverage of the same post-conflict displacement milestone."""
+    if first["published"][:10] != second["published"][:10]:
+        return False
+
+    def signature(article):
+        title = article["title"]
+        regions = {word.casefold() for word in re.findall(r"\b[A-Z][a-z]{4,}\b", title)}
+        milestone = re.search(r"\b([\w-]+ years?) (?:since|after)\b", title, re.I)
+        reporting = " ".join(article.get(field, "") for field in ("title", "summary", "body"))
+        covers_returns = bool(re.search(r"\binternally displaced\b", reporting, re.I)
+                              and re.search(r"\breturn(?:ed|ing|ees)?\b", reporting, re.I))
+        return regions, milestone.group(1).casefold() if milestone else "", covers_returns
+
+    first_regions, first_milestone, first_returns = signature(first)
+    second_regions, second_milestone, second_returns = signature(second)
+    return (first_returns and second_returns and bool(first_milestone)
+            and first_milestone == second_milestone and bool(first_regions & second_regions))
+
+
+def consolidate_rundown(plan, rundown):
+    """Put corroborating milestone coverage in one World Affairs story before drafting."""
+    section = SECTIONS[0]
+    articles = {a["id"]: a for a in plan[section]}
+    combined = []
+    for story in rundown[section]:
+        lead = articles[story["sources"][0]]
+        slot = next((i for i, previous in enumerate(combined)
+                     if related_displacement_reports(articles[previous["sources"][0]], lead)), None)
+        if slot is None:
+            combined.append(story)
+            continue
+        previous = combined[slot]
+        combined[slot] = {
+            **previous,
+            "sources": list(dict.fromkeys(previous["sources"] + story["sources"])),
+            "alternate": previous["alternate"] and story["alternate"],
+        }
+    return {**rundown, section: combined}
+
+
 def primary_story_cluster(source_ids, sources, covered):
     """The first source assigns a story; related citations may span headline clusters."""
     cluster = sources[source_ids[0]]["story_cluster"]

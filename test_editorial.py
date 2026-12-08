@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_assignments, episode_word_bounds, load_history, paragraph_digest,
+    History, consolidate_rundown, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_assignments, episode_word_bounds, load_history, paragraph_digest,
     numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, section_rundown, possible_follow_ups, repeated_review_topic, primary_story_cluster, tokens,
 )
 from numeric_evidence import normalized_numbers
@@ -197,6 +197,24 @@ class EditorialTests(unittest.TestCase):
                          SECTIONS[1], {"2026-12-07"}, matches)
         clean = paragraph["text"].split(" Meanwhile,")[0]
         self.assertEqual(possible_follow_ups([{"text": clean}], history), {})
+
+    def test_syria_anniversary_and_returnees_share_one_story(self):
+        world = SECTIONS[0]
+        articles = [
+            {"id": "S002", "title": "Syrians celebrate two years since ouster of Assad dynasty",
+             "published": "2026-12-08T19:08:48+00:00",
+             "body": "More than three million internally displaced people and others have returned."},
+            {"id": "S006", "title": "Nearly 4 million Syrians return home two years after political transition",
+             "published": "2026-12-08T12:00:00+00:00",
+             "summary": "Refugees and internally displaced Syrians have returned home."},
+            {"id": "S012", "title": "Syrians return home one year after another transition",
+             "published": "2026-12-08T12:00:00+00:00",
+             "body": "Internally displaced people have returned."},
+        ]
+        stories = [{"story": a["title"], "sources": [a["id"]], "alternate": False} for a in articles]
+        self.assertEqual([s["sources"] for s in consolidate_rundown({world: articles}, {world: stories})[world]],
+                         [["S002", "S006"], ["S012"]])
+        self.assertEqual(stories[0]["sources"], ["S002"])
 
     def test_deep_dive_rejects_repeated_topic_with_same_evidence(self):
         failures = json.loads((FIXTURES / "dec8-review-misses.json").read_text())
