@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from presentation import SECTIONS
-from research_pipeline import similarity, source_key, terms
+from research_pipeline import publisher, similarity, source_key, terms
 
 SOURCE_LINK = re.compile(r"\[Source\]\((https?://[^\s)]+)\)")
 MIN_PARAGRAPH_WORDS = 35
@@ -116,20 +116,53 @@ def load_history(day, directory=Path("site")):
     return history
 
 
+def same_story_source(article, other):
+    return source_key(article["url"]) == source_key(other["url"]) or (
+        similarity(article["title"], other["title"]) >= .60
+    )
+
+
+def overlaps_deep_dive(article, deep_article):
+    if same_story_source(article, deep_article):
+        return True
+    # Match distinctive named subjects even when a headline emphasizes another detail.
+    for phrase in re.findall(r"\b(?:[A-Z][a-z]+ ){2,}[A-Z][a-z]+\b", deep_article["title"]):
+        words = phrase.split()
+        for index in range(len(words) - 2):
+            name = " ".join(words[index:index + 3])
+            if re.search(r"\b" + re.escape(name) + r"\b", article["title"], re.I):
+                return True
+    return False
+
+
 def plan_sources(articles, history):
     """Give shared articles or near-identical headlines one regular section."""
     plan = {section: [] for section in SECTIONS}
-    groups = []
+    regular = []
     for article in articles:
         if not article["url"].startswith("https://") or source_key(article["url"]) in history.sources:
             continue
         if article["category"] == SECTIONS[-1]:
             plan[SECTIONS[-1]].append(article)
             continue
+        regular.append(article)
+
+    deep_section = SECTIONS[-1]
+    deep_options = {}
+    for article in plan[deep_section]:
+        deep_options.setdefault(article.get("deep_topic", 0), []).append(article)
+    # Protect a complete backup, even when its articles also appear in a regular feed.
+    reserved = [
+        group for group in deep_options.values() if len({publisher(a) for a in group}) >= 2
+    ][:2]
+    plan[deep_section] = [article for group in reserved for article in group]
+
+    groups = []
+    for article in regular:
+        if any(overlaps_deep_dive(article, item) for item in plan[deep_section]):
+            continue
         matches = [
-            group for group in groups
-            if any(source_key(article["url"]) == source_key(item["url"])
-                   or similarity(article["title"], item["title"]) >= .60 for item in group)
+            group for group in groups if any(same_story_source(article, item) for item in group)
         ]
         group = [article]
         for match in matches:
@@ -147,6 +180,20 @@ def plan_sources(articles, history):
                 plan[section].append({**item, "story_cluster": cluster})
                 seen.add(key)
     return plan
+
+
+def section_rundown(candidates, primary_count=5):
+    """Choose opening assignments and order the remaining stories for replacements."""
+    stories = {}
+    for article in candidates:
+        key = ("deep_topic", article.get("deep_topic", 0)) if article["category"] == SECTIONS[-1] else (
+            "story_cluster", article["story_cluster"])
+        story = stories.setdefault(key, {
+            key[0]: key[1], "story": article["title"], "sources": [],
+            "alternate": key[0] == "story_cluster" and len(stories) >= primary_count,
+        })
+        story["sources"].append(article["id"])
+    return list(stories.values())
 
 
 def primary_story_cluster(source_ids, sources, covered):

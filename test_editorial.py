@@ -8,7 +8,7 @@ from pathlib import Path
 
 from editorial import (
     History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
-    numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
+    numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, section_rundown, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
 
@@ -120,6 +120,39 @@ class EditorialTests(unittest.TestCase):
         ]
         plan = plan_sources(articles, History(sources={("npr.org", "/older", ())}))
         self.assertEqual([a["id"] for candidates in plan.values() for a in candidates], ["S002"])
+
+    def test_rundown_protects_both_deep_dive_topics_and_assigns_regular_stories(self):
+        world, government, _, science, deep = SECTIONS
+
+        def article(i, category, title, host, **extra):
+            return {"id": i, "title": title, "url": f"https://{host}/{i}",
+                    "category": category, **extra}
+
+        articles = [
+            article("S001", science, "Carina Nebula Complex from Roman Space Telescope", "nasa.gov"),
+            article("S002", world, "Pentagon prepares to pull troops from Europe", "npr.org"),
+            article("S003", deep, "NASA Releases First Images From Nancy Grace Roman Space Telescope",
+                    "nasa.gov", deep_topic=0),
+            article("S004", deep, "See the first images from NASA’s Roman space telescope",
+                    "sciencenews.org", deep_topic=0),
+            article("S005", deep, "Pentagon prepares to pull troops from Europe", "npr.org", deep_topic=1),
+            article("S006", deep, "Ukraine aid at risk this Friday", "aljazeera.com", deep_topic=1),
+            article("S007", science, "New maps of tidal flooding", "bbc.com"),
+            article("S008", science, "Dark matter in nearby galaxies", "sciencenews.org"),
+            article("S009", government, "Court sets an election deadline", "npr.org"),
+            article("S010", world, "Court sets an election deadline", "bbc.com"),
+        ]
+        plan = plan_sources(articles, History())
+        self.assertEqual([row["sources"] for row in section_rundown(plan[deep])],
+                         [["S003", "S004"], ["S005", "S006"]])
+        self.assertEqual([a["id"] for a in plan[science]], ["S007", "S008"])
+        assignments = section_rundown(plan[science], primary_count=1)
+        self.assertEqual([(row["sources"], row["alternate"]) for row in assignments],
+                         [(["S007"], False), (["S008"], True)])
+        shared = [row["sources"] for section in (world, government)
+                  for row in section_rundown(plan[section])]
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(set(shared[0]), {"S009", "S010"})
 
     def test_primary_story_can_cite_related_reporting_from_a_second_cluster(self):
         sources = {

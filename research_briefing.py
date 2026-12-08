@@ -7,9 +7,9 @@ import hashlib
 import logging
 from editorial import (
     MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum, record_story_failure,
-    numbered_passages, verified_passage_ids, load_history, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
+    numbered_passages, verified_passage_ids, load_history, plan_sources, section_rundown, possible_follow_ups, primary_story_cluster, tokens,
 )
-from research_pipeline import collect, manifest, similarity, source_key
+from research_pipeline import collect, manifest
 from presentation import valid_overview
 from google import genai
 from google.genai import types
@@ -136,30 +136,17 @@ def main():
         report["planned_sources"] = {
             section: [article["id"] for article in candidates] for section, candidates in plan.items()
         }
+        rundown = {section: section_rundown(candidates) for section, candidates in plan.items()}
+        report["rundown"] = rundown
+        save()
         written=[]; narration=[]; used=[]
         accepted_paragraphs = []
         accepted_topics = []
-        used_sources = {}
         desk_paragraphs = []
-        # Reserve one corroborated Deep Dive before the regular desks claim its leads.
-        deep_options = plan["Today's Deep Dive"]
-        first_group = deep_options[0]["deep_topic"] if deep_options else None
-        reserved = [a for a in deep_options if a["deep_topic"] == first_group]
         body_words = 0
         targets = list(SECTIONS.values())
         for desk_index, (section, base) in enumerate(SECTIONS.items()):
             candidates = plan[section]
-            if section == "Today's Deep Dive":
-                candidates = [
-                    a for a in candidates
-                    if all(source_key(a["url"]) != source_key(b["url"])
-                           and similarity(a["title"], b["title"]) < .60
-                           for b in used_sources.values())
-                ]
-            else:
-                candidates = [a for a in candidates if not any(
-                    source_key(a["url"]) == source_key(b["url"]) or similarity(a["title"], b["title"]) >= .60
-                    for b in reserved)]
             all_sources = {a["id"]: a for a in candidates}
             topics=sorted({a.get("deep_topic",0) for a in all_sources.values()})
             sources=all_sources
@@ -167,7 +154,7 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "version": 11,
+                "history": history.topics, "version": 12,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
             active_topic = None
@@ -178,6 +165,7 @@ def main():
                     story_failures = {}
                     active_topic = topic
                     feedback=""
+                    drafted = False
                     print("Trying topic group",section,topic,flush=True)
                 sources={i:a for i,a in all_sources.items() if a.get("deep_topic",0)==topic}
                 deep_dive = section == "Today's Deep Dive"
@@ -185,6 +173,13 @@ def main():
                     continue
                 if not deep_dive:
                     sources = {i:a for i,a in sources.items() if a["story_cluster"] not in blocked}
+                remaining_sources = sources
+                assignments = [story for story in rundown[section]
+                               if any(i in sources for i in story["sources"])]
+                if not deep_dive and not drafted:
+                    assignments = [story for story in assignments if not story["alternate"]]
+                    assigned_ids = {i for story in assignments for i in story["sources"]}
+                    sources = {i:a for i,a in sources.items() if i in assigned_ids}
                 if not sources:
                     continue
                 kept_words = sum(len(p["text"].split()) for p, _ in kept)
@@ -195,7 +190,9 @@ def main():
                 print("Starting",section,model,flush=True)
                 entry={"section":section,"model":model}
                 try:
-                    prompt = f"""Write ONLY {section}. Write approximately {target} additional words across the best available material.
+                    prompt = f"""Write ONLY {section}. Write approximately {target} additional words using the assigned stories below.
+On retries, use assigned alternates to replace rejected stories.
+Story assignments: {json.dumps(assignments, ensure_ascii=False)}
 Use concrete sourced details, context, attribution and consequences. Skip stale stories.
 For a regular desk, aim for 95 to 140 words per story where the evidence supports it.
 For Deep Dive, develop distinct aspects of the same event across multiple paragraphs.
@@ -220,10 +217,12 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     cached=json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
                     if cached.get("fingerprint")==fingerprint and cached.get("topic",0)==topic:
                         raw=cached["raw"]
+                        sources = remaining_sources
                         print("Restored validated section",section,flush=True)
                     else:
                         response=client.models.generate_content(model=model,contents=prompt,config=types.GenerateContentConfig(max_output_tokens=8192,temperature=.45 if feedback else .25,response_mime_type="application/json",response_schema={"type":"OBJECT","properties":{"paragraphs":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"text":{"type":"STRING"},"sources":{"type":"ARRAY","items":{"type":"STRING"}}},"required":["text","sources"]}}},"required":["paragraphs"]}))
                         raw=(response.text or "").strip()
+                    drafted = True
                     paragraphs = json.loads(raw)["paragraphs"]
                     if not isinstance(paragraphs, list): raise ValueError("Invalid draft paragraphs")
                     repaired = []
@@ -277,7 +276,7 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                         existing.append(("", section, tokens(paragraph["text"])))
                     entry.update(retained_words=kept_words, rejected=reasons)
                     exhausted = not deep_dive and all(
-                        a["story_cluster"] in blocked for a in sources.values())
+                        a["story_cluster"] in blocked for a in remaining_sources.values())
                     minimum = section_minimum(base, body_words, targets[desk_index+1:], exhausted)
                     if kept_words < minimum:
                         raise ValueError(f"Retained {kept_words} reviewed words. Supply fresh evidence for the remaining {base-kept_words} words. " + " ".join(reasons)[:200])
@@ -299,7 +298,6 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     body_words += count
                     accepted_topics.extend(reviewed)
                     accepted_paragraphs.extend(("", section, tokens(p)) for p in n)
-                    used_sources.update({i: sources[i] for i in ids})
                     for i in sorted(ids):
                         a=sources[i]; used.append({"section":section,"query":"publisher RSS and fallback search","url":a["url"],"publication_date":a["published"][:10],"result":a["title"]})
                     entry.update(status="passed",words=count)
