@@ -14,7 +14,10 @@ from numeric_evidence import normalized_numbers
 from presentation import valid_overview
 from google import genai
 from google.genai import types
-from httpx import TransportError
+try:
+    from httpx2 import TransportError
+except ImportError:
+    from httpx import TransportError
 MODELS=["gemini-3.1-flash-lite","gemini-3.5-flash-lite","gemini-3.6-flash","gemini-3.8-flash"]
 SECTIONS={"World Affairs & Geopolitics":500,"Government, Law & Public Policy":500,"Health, Medicine & Longevity":500,"Science, Energy & Engineering":500,"Today's Deep Dive":750}
 REF=re.compile(r"\[(S\d{3})\]")
