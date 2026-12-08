@@ -2,7 +2,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from research_pipeline import FEEDS, allowed_url, deep_candidates, diverse, extract
+from research_pipeline import FEEDS, allowed_url, deep_candidates, diverse, extract, publisher
 
 
 def item(host, title, evidence, category="World Affairs & Geopolitics"):
@@ -11,6 +11,9 @@ def item(host, title, evidence, category="World Affairs & Geopolitics"):
 
 
 class PublisherSources(unittest.TestCase):
+    def test_subdomains_are_one_publisher(self):
+        self.assertEqual(publisher(item("science.nasa.gov", "", "")), publisher(item("www.nasa.gov", "", "")))
+
     def test_all_feeds_allowed(self):
         for urls in FEEDS.values():
             for url in urls:

@@ -230,6 +230,9 @@ def publisher(article):
         return article["publisher"].casefold()
     if host in ("bbc.com", "bbc.co.uk"):
         return "bbc"
+    for domain in ALLOWED_DOMAINS:
+        if host == domain or host.endswith("." + domain):
+            return domain
     return host
 
 
@@ -299,6 +302,9 @@ def deep_candidates(articles, prior, pool, cache):
                     continue
                 seen_publishers.add(publisher(article))
                 usable.append(extracted)
+            used_urls = {item["url"] for group in groups for item in group}
+            if any(item["url"] in used_urls for item in usable):
+                continue
             if len(usable) >= 2 and usable[0]["url"] == lead["url"]:
                 groups.append([{**a, "category": deep, "deep_topic": len(groups)} for a in usable])
             if len(groups) == 3:
