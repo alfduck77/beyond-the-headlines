@@ -55,8 +55,9 @@ class EditorialTests(unittest.TestCase):
         later = [500, 500, 750]
         self.assertLessEqual(section_minimum(500, 503, later, True), 402)
         self.assertGreater(section_minimum(500, 503, later, False), 402)
-        self.assertEqual(section_minimum(750, 1830, [], False), 682)
+        self.assertEqual(section_minimum(750, 1830, [], False), 670)
         self.assertEqual(section_minimum(750, 1780, [], False), 720)
+        self.assertEqual(section_minimum(750, 1980, [], False), 520)
         self.assertGreater(section_minimum(500, 300, later, True), 402)
 
     def test_december_8_different_angles_on_same_event(self):
@@ -214,9 +215,13 @@ class EditorialTests(unittest.TestCase):
     def test_audio_and_script_share_reviewed_and_legacy_word_limits(self):
         self.assertEqual(episode_word_bounds({"date": "2026-12-07", "editorial_topics": [{}]}), (2500, 3000))
         self.assertEqual(episode_word_bounds({"date": "2026-12-07"}), (2500, 3000))
+        self.assertEqual(episode_word_bounds({"date": "2026-12-07", "short_edition": True}), (2500, 3000))
+        self.assertEqual(episode_word_bounds({
+            "date": "2026-12-07", "short_edition": True, "editorial_topics": [{}],
+        }), (500, 3000))
         self.assertEqual(episode_word_bounds({"date": "2026-12-01", "technical_test": True}), (60, 250))
 
-    def test_pre_audio_validator_requires_full_length_and_binds_review_to_text(self):
+    def test_pre_audio_validator_accepts_reviewed_short_edition_and_binds_review_to_text(self):
         clean = [f"{summary} {detail}" for summary, detail in zip(CLEAN_PARAGRAPHS, MORE_DETAIL)]
         urls = [f"https://npr.org/story-{i}" for i in range(len(SECTIONS))]
 
@@ -246,6 +251,11 @@ class EditorialTests(unittest.TestCase):
 
             short = validate(job(clean))
             self.assertIn("outside 2500 to 3000", short.stderr)
+            shortened = {**job(clean), "short_edition": True}
+            accepted_short = validate(shortened)
+            self.assertEqual(accepted_short.returncode, 0, accepted_short.stderr)
+            shortened["editorial_topics"] = shortened["editorial_topics"][:-1]
+            self.assertIn("Missing editorial review", validate(shortened).stderr)
             clean[:] = [" ".join((p.split() * 16)[:520]) for p in clean]
             accepted = validate(job(clean))
             self.assertEqual(accepted.returncode, 0, accepted.stderr)

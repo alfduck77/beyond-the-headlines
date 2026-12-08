@@ -6,7 +6,7 @@ from pathlib import Path
 import hashlib
 import logging
 from editorial import (
-    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, check_review, cross_desk_repeat, section_minimum, record_story_failure,
+    MAX_EPISODE_WORDS, MIN_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, episode_word_bounds, check_paragraphs, check_review, cross_desk_repeat, section_minimum, record_story_failure,
     numbered_passages, verified_passage_ids, load_history, plan_sources, section_rundown, episode_assignments, possible_follow_ups, primary_story_cluster, tokens,
 )
 from research_pipeline import collect, manifest
@@ -100,6 +100,35 @@ even if a new source, angle, or section emphasizes different details.
         except ValueError as exc:
             results.append((None, str(exc), verdict.get("status") == "repeat"))
     return results
+
+
+class ReviewUnavailable(RuntimeError):
+    pass
+
+
+def checkpoint_json(path, payload):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False))
+    temporary.replace(path)
+
+
+def review_saved_draft(client, model, section, paragraphs, sources, history, accepted,
+                       path, fingerprint, entry):
+    """Save the exact review input and retry transient failures without redrafting."""
+    checkpoint_json(path, {"fingerprint": fingerprint, "paragraphs": paragraphs})
+    for delay in (0, 5, 15):
+        if delay:
+            time.sleep(delay)
+        try:
+            result = review_section(client, model, section, paragraphs, sources, history, accepted)
+        except genai.errors.APIError as exc:
+            if exc.code not in {408, 429, 500, 502, 503, 504}:
+                raise
+            entry.setdefault("review_retries", []).append(exc.code)
+        else:
+            path.unlink(missing_ok=True)
+            return result
+    raise ReviewUnavailable("Saved draft could not be reviewed after three attempts")
 
 
 def research_rundown(client, models, plan, coverage):
@@ -202,11 +231,17 @@ def main():
             checkpoint=Path(".draft-cache")/today/(hashlib.sha256(section.encode()).hexdigest()[:12]+".json")
             fingerprint = hashlib.sha256(json.dumps({
                 "sources": all_sources, "accepted_topics": accepted_topics,
-                "history": history.topics, "rundown": rundown[section], "version": 13,
+                "history": history.topics, "rundown": rundown[section], "version": 14,
             }, sort_keys=True).encode()).hexdigest()
             feedback=""
             active_topic = None
+            best = []
+            best_words = 0
+            best_topic = None
+            unavailable_topics = set()
             for topic,model in [(t,m) for t in topics for m in models for _ in range(3 if "lite" in m else 1)]:
+                if topic in unavailable_topics:
+                    continue
                 if active_topic != topic:
                     kept = []
                     blocked = set()
@@ -262,8 +297,17 @@ sources (exact source IDs). Feedback: {feedback}
 Evidence: {json.dumps(list(sources.values()), ensure_ascii=False)}
 Topics already covered today: {json.dumps([t["topic"] for t in accepted_topics], ensure_ascii=False)}
 Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
+                    review_path = checkpoint.with_name(f"{checkpoint.stem}-topic-{topic}-pending.json")
+                    review_fingerprint = hashlib.sha256(json.dumps({
+                        "section": fingerprint, "kept": kept,
+                    }, sort_keys=True).encode()).hexdigest()
+                    pending = json.loads(review_path.read_text()) if review_path.exists() else {}
                     cached=json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
-                    if cached.get("fingerprint")==fingerprint and cached.get("topic",0)==topic:
+                    if pending.get("fingerprint") == review_fingerprint:
+                        raw = json.dumps({"paragraphs": pending["paragraphs"]}, ensure_ascii=False)
+                        sources = remaining_sources
+                        print("Restored draft awaiting review", section, flush=True)
+                    elif cached.get("fingerprint")==fingerprint and cached.get("topic",0)==topic:
                         raw=cached["raw"]
                         sources = remaining_sources
                         print("Restored validated section",section,flush=True)
@@ -299,8 +343,10 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                             continue
                         repaired.append({"text":clean.strip(), "sources":list(dict.fromkeys(refs))})
                     existing = accepted_paragraphs + [("", section, tokens(p["text"])) for p, _ in kept]
-                    reviews = review_section(client, model, section, repaired, sources, history,
-                        accepted_topics + [t for _, t in kept]) if repaired else []
+                    reviews = review_saved_draft(
+                        client, model, section, repaired, sources, history,
+                        accepted_topics + [t for _, t in kept], review_path, review_fingerprint, entry,
+                    ) if repaired else []
                     for paragraph, (verdict, reason, editorial_repeat) in zip(repaired, reviews):
                         primary = paragraph["sources"][0]
                         repeats = check_paragraphs([paragraph["text"]], history, existing)
@@ -326,34 +372,21 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     exhausted = not deep_dive and all(
                         a["story_cluster"] in blocked for a in remaining_sources.values())
                     minimum = section_minimum(base, body_words, targets[desk_index+1:], exhausted)
-                    if kept_words < minimum:
-                        raise ValueError(f"Retained {kept_words} reviewed words. Supply fresh evidence for the remaining {base-kept_words} words. " + " ".join(reasons)[:200])
-                    repaired = [p for p, _ in kept]
-                    reviewed = [t for _, t in kept]
-                    ids = {i for p in repaired for i in p["sources"]}
+                    ids = {i for paragraph, _ in kept for i in paragraph["sources"]}
                     if deep_dive and len({all_sources[i]["publisher"] for i in ids}) < 2:
                         raise ValueError("Develop the topic with evidence from another publisher")
-                    sources = all_sources
-                    count = kept_words
-                    n = [p["text"] for p in repaired]
-                    w = [p["text"]+" "+" ".join("[Source]("+sources[i]["url"]+")" for i in p["sources"]) for p in repaired]
-                    raw=json.dumps({"paragraphs":repaired},ensure_ascii=False)
-                    checkpoint.parent.mkdir(parents=True,exist_ok=True)
-                    checkpoint.write_text(json.dumps({"fingerprint":fingerprint,"raw":raw,"topic":topic}))
-                    written.append("## "+section+"\n\n"+"\n\n".join(w))
-                    narration.append(section+"\n\n"+"\n\n".join(n))
-                    desk_paragraphs.extend((section, text) for text in n)
-                    body_words += count
-                    accepted_topics.extend(reviewed)
-                    accepted_paragraphs.extend(("", section, tokens(p)) for p in n)
-                    for i in sorted(ids):
-                        a=sources[i]; used.append({"section":section,"query":"publisher RSS and fallback search","url":a["url"],"publication_date":a["published"][:10],"result":a["title"]})
-                    entry.update(status="passed",words=count)
-                    print(section,model,"PASSED",count,"words",flush=True)
+                    if kept_words > best_words:
+                        best, best_words, best_topic = kept.copy(), kept_words, topic
+                    if kept_words < minimum:
+                        raise ValueError(f"Retained {kept_words} reviewed words. Supply fresh evidence for the remaining {base-kept_words} words. " + " ".join(reasons)[:200])
+                    entry.update(status="passed", words=kept_words)
+                    print(section,model,"PASSED",kept_words,"words",flush=True)
                     break
                 except Exception as e:
                     feedback=str(e)[:500].replace(os.environ["GEMINI_API_KEY"],"[redacted]")
                     if checkpoint.exists() and cached.get("fingerprint")==fingerprint and cached.get("topic",0)==topic: checkpoint.unlink()
+                    if isinstance(e,ReviewUnavailable):
+                        unavailable_topics.add(topic)
                     if isinstance(e,ValueError):
                         feedback=("Use fresh stories or rewrite only candidates still in Evidence. "
                                   "Remove unsupported details and use a citation that directly supports the text. " + feedback)
@@ -366,12 +399,32 @@ Recent topics: {json.dumps(coverage, ensure_ascii=False)}"""
                     entry["seconds"]=round(time.monotonic()-start,2)
                     if entry.get("status")=="failed" and raw: entry["rejected_draft"]=raw[:16000]
                     report["attempts"].append(entry);save()
-            else: raise RuntimeError("All fallback models failed: "+section)
+            if not best:
+                raise RuntimeError("No reviewed coverage available: " + section)
+            repaired = [p for p, _ in best]
+            reviewed = [t for _, t in best]
+            ids = {i for p in repaired for i in p["sources"]}
+            n = [p["text"] for p in repaired]
+            w = [p["text"]+" "+" ".join("[Source]("+all_sources[i]["url"]+")" for i in p["sources"]) for p in repaired]
+            checkpoint_json(checkpoint, {"fingerprint": fingerprint, "raw": json.dumps(
+                {"paragraphs": repaired}, ensure_ascii=False), "topic": best_topic})
+            written.append("## "+section+"\n\n"+"\n\n".join(w))
+            narration.append(section+"\n\n"+"\n\n".join(n))
+            desk_paragraphs.extend((section, text) for text in n)
+            body_words += best_words
+            accepted_topics.extend(reviewed)
+            accepted_paragraphs.extend(("", section, tokens(p)) for p in n)
+            for i in sorted(ids):
+                a=all_sources[i]; used.append({"section":section,"query":"publisher RSS and fallback search","url":a["url"],"publication_date":a["published"][:10],"result":a["title"]})
+            report.setdefault("approved_sections", {})[section] = best_words
+            save()
         count = len(" ".join(narration).split())
-        if not MIN_EPISODE_WORDS <= count <= MAX_EPISODE_WORDS:
-            raise RuntimeError(f"Episode word count {count} outside {MIN_EPISODE_WORDS} to {MAX_EPISODE_WORDS}")
-        report["editorial_topics"] = accepted_topics
-        job={"editorial_topics":accepted_topics,"date":today,"written":"\n\n".join(written),"narration":"\n\n".join(narration),"complete":True,"research_log":used,"failure_log":[a for a in report["attempts"] if a["status"]=="failed"],"technical_test":False}
+        short = count < MIN_EPISODE_WORDS
+        report.update(editorial_topics=accepted_topics, short_edition=short, word_count=count)
+        job={"editorial_topics":accepted_topics,"date":today,"written":"\n\n".join(written),"narration":"\n\n".join(narration),"complete":True,"short_edition":short,"research_log":used,"failure_log":[a for a in report["attempts"] if a["status"]=="failed"],"technical_test":False}
+        minimum, maximum = episode_word_bounds(job)
+        if not minimum <= count <= maximum:
+            raise RuntimeError(f"Episode word count {count} outside {minimum} to {maximum}")
         try:
             overview=client.models.generate_content(model=models[0],contents="Write a 50 to 250 word spoken preview of the following completed episode. Mention the major topics and Deep Dive, without adding any facts or claims. No greeting, date, headings, URLs, em dashes or line breaks. Return only the preview. Episode: "+job["narration"],config=types.GenerateContentConfig(max_output_tokens=1024,temperature=.2)).text
             overview=" ".join((overview or "").split())
