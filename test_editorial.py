@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, check_paragraphs, check_review, load_history, paragraph_digest,
+    History, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
     paragraphs_from_markdown, plan_sources, tokens,
 )
 from presentation import SECTIONS
@@ -20,6 +20,15 @@ CLEAN_PARAGRAPHS = [
     "A hospital opened an outpatient clinic devoted to improving access to physical therapy. The new location is near the main transit hub and includes private rooms for evaluation and equipment for supervised exercise during recovery.",
     "A marine research team completed an autumn mapping expedition across an offshore canyon. The crew returned with sonar data that could help identify new sampling sites for a planned survey of deep sea habitats along the outer continental shelf.",
     "Engineers began testing a compact electric ferry on a protected lake. The trial will measure energy use and charging times under different conditions before operators commit to a timetable that includes service throughout the winter.",
+]
+
+
+MORE_DETAIL = [
+    "The refuge will open on evenings when the regional weather service issues a flood warning. Council workers have arranged space for wet clothing and a separate room for people who need to make phone calls. Residents can bring small pets in carriers. The building has an accessible entrance and backup batteries for the reception desk. A local volunteer group will help run the sign-in desk.",
+    "The dispute concerns the method used to score competing bids for repairs to a municipal bridge. The ruling leaves the contract in place while the judge hears further evidence. Attorneys for the bidders disagree over whether the city followed the original scoring rules. The judge has asked for a full copy of the procurement record. Oral arguments have yet to be scheduled.",
+    "The clinic will share a waiting room with the hospital's imaging service. Appointments will be staggered to limit congestion during the afternoon. The site has a dedicated lift and a covered drop-off area for patients arriving by shuttle. Staff plan to keep a small equipment lending service at the front desk. Patients who need assistance with a referral can call the hospital scheduling office.",
+    "The expedition covered a series of channels created by sediment moving away from the coast. Mapping crews took turns operating the sonar equipment over long transects. The team will compare the results against lower-resolution maps made several years ago. A public archive will receive the final maps after the survey crew finishes its quality checks. Those files will include notes on navigation and sea conditions.",
+    "The prototype carries passenger weight in the form of containers filled with water. Engineers can move the containers around the cabin to reproduce uneven loading. The crossing takes place on a closed circuit near the maintenance yard. Crews also plan to measure how quickly the batteries recover between trips. Officials will review the operating costs and maintenance reports before deciding whether to build a second vessel.",
 ]
 
 
@@ -79,7 +88,13 @@ class EditorialTests(unittest.TestCase):
         topics = check_review(review, [paragraph], {"S001": source}, SECTIONS[0], {"2026-12-06"})
         self.assertEqual(topics[0]["paragraph_sha256"], paragraph_digest(paragraph["text"]))
 
+    def test_audio_and_script_share_reviewed_and_legacy_word_limits(self):
+        self.assertEqual(episode_word_bounds({"date": "2026-12-07", "editorial_topics": [{}]}), (500, 3000))
+        self.assertEqual(episode_word_bounds({"date": "2026-12-07"}), (2500, 3000))
+        self.assertEqual(episode_word_bounds({"date": "2026-12-01", "technical_test": True}), (60, 250))
+
     def test_pre_audio_validator_accepts_short_brief_and_binds_review_to_text(self):
+        clean = [f"{summary} {detail}" for summary, detail in zip(CLEAN_PARAGRAPHS, MORE_DETAIL)]
         urls = [f"https://npr.org/story-{i}" for i in range(len(SECTIONS))]
 
         def job(paragraphs):
@@ -96,7 +111,7 @@ class EditorialTests(unittest.TestCase):
                 "editorial_topics": [
                     {"section": s, "topic": p.split(".")[0], "sources": [u],
                      "paragraph_sha256": paragraph_digest(p)}
-                    for s, p, u in zip(SECTIONS, CLEAN_PARAGRAPHS, urls)],
+                    for s, p, u in zip(SECTIONS, clean, urls)],
                 "failure_log": [],
             }
 
@@ -106,11 +121,11 @@ class EditorialTests(unittest.TestCase):
                 return subprocess.run([sys.executable, str(ROOT / "validate.py")],
                                       cwd=tmp, capture_output=True, text=True)
 
-            accepted = validate(job(CLEAN_PARAGRAPHS))
+            accepted = validate(job(clean))
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
-            duplicate = validate(job([CLEAN_PARAGRAPHS[0], *CLEAN_PARAGRAPHS[:-1]]))
+            duplicate = validate(job([clean[0], *clean[:-1]]))
             self.assertNotEqual(duplicate.returncode, 0)
             self.assertIn("Editorial duplication", duplicate.stderr)
-            altered = validate(job([CLEAN_PARAGRAPHS[0].replace("shelter", "library"), *CLEAN_PARAGRAPHS[1:]]))
+            altered = validate(job([clean[0].replace("shelter", "library"), *clean[1:]]))
             self.assertNotEqual(altered.returncode, 0)
             self.assertIn("Editorial review does not match", altered.stderr)

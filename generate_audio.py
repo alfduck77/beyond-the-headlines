@@ -4,6 +4,7 @@ import tempfile
 import time
 import soundfile as sf
 from kokoro import KPipeline
+from editorial import episode_word_bounds
 from presentation import spoken_script
 from speech_prep import prepare_speech
 
@@ -17,8 +18,7 @@ if Date.fromisoformat(date).isoformat() != date:
     raise ValueError("Invalid episode date")
 text = job["narration"].strip()
 words = len(text.split())
-test = job.get("technical_test") is True and date == "2026-12-01"
-minimum_words, maximum_words = (60, 250) if test else (2500, 3000)
+minimum_words, maximum_words = episode_word_bounds(job)
 if not minimum_words <= words <= maximum_words:
     raise ValueError(f"Narration word count {words} outside {minimum_words} to {maximum_words}")
 if not text:

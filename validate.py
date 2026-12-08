@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from editorial import (
-    MAX_EPISODE_WORDS, MIN_PARAGRAPH_WORDS, check_paragraphs, load_history,
+    MIN_PARAGRAPH_WORDS, check_paragraphs, episode_word_bounds, load_history,
     paragraph_digest, paragraphs_from_markdown,
 )
 from presentation import SECTIONS
@@ -19,7 +19,7 @@ narration = job["narration"]
 sections = SECTIONS
 test = job.get("technical_test") is True and job["date"] == "2026-12-01"
 reviewed = job.get("editorial_topics")
-minimum, maximum = (60, 250) if test else (2500 if reviewed is None else 0, MAX_EPISODE_WORDS)
+minimum, maximum = episode_word_bounds(job)
 for label, body in (("written", written), ("narration", narration)):
     count = len(re.sub(r'\[Source\]\(https://[^\s)]+\)', '', body).split())
     if not minimum <= count <= maximum:

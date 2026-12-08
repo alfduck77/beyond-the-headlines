@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - editorial.py
+      - generate_audio.py
       - research_briefing.py
       - research_pipeline.py
       - validate.py
@@ -23,5 +24,5 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: python -m py_compile editorial.py research_briefing.py research_pipeline.py validate.py update_feed.py
+      - run: python -m py_compile editorial.py research_briefing.py research_pipeline.py validate.py update_feed.py generate_audio.py
       - run: python -m unittest discover -v
