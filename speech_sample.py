@@ -9,7 +9,7 @@ from speech_prep import prepare_speech
 TEXT = ("At 7 p.m. Central, Travis Kelce and Tyler Shough play football. "
         "The Los Angeles Rams face the 9-3 Chiefs. Notre Dame football has a strong resume. "
         "The pitcher finished with a 2.35 ERA. The Equal Rights Amendment, or ERA, was debated. "
-        "Notre Dame cathedral reopened in Paris. A 401(k), $2.4 billion, 32°F, World War II, and December 6.")
+        "Notre Dame cathedral reopened in Paris. A 401(k), $2.4 billion, 32°F, World War II, and December 6. An AI tool can summarize this report.")
 spoken = prepare_speech(TEXT)
 print(spoken, flush=True)
 pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device="cpu")
