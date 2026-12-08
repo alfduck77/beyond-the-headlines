@@ -14,8 +14,8 @@ LOG = logging.getLogger(__name__)
 FEEDS = {
  "World Affairs & Geopolitics": ["https://feeds.bbci.co.uk/news/world/rss.xml","https://feeds.npr.org/1004/rss.xml","https://news.un.org/feed/subscribe/en/news/all/rss.xml"],
  "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml"],
- "Health, Medicine & Longevity": ["https://feeds.npr.org/1128/rss.xml","https://www.sciencedaily.com/rss/health_medicine.xml"],
- "Science, Energy & Engineering": ["https://www.nasa.gov/rss/dyn/breaking_news.rss","https://www.sciencedaily.com/rss/matter_energy.xml"],
+ "Health, Medicine & Longevity": ["https://feeds.npr.org/1128/rss.xml","https://www.sciencedaily.com/rss/health_medicine.xml","https://feeds.bbci.co.uk/news/health/rss.xml"],
+ "Science, Energy & Engineering": ["https://www.nasa.gov/rss/dyn/breaking_news.rss","https://www.sciencedaily.com/rss/matter_energy.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"],
  "Today's Deep Dive": ["https://www.sciencedaily.com/rss/all.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"]
 }
 FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
@@ -41,8 +41,18 @@ def canonical(url):
     p = urlsplit(url)
     if p.scheme not in ("http","https") or not p.hostname:
         return ""
-    q = [(k,v) for k,v in parse_qsl(p.query) if not k.startswith("utm_") and k not in ("fbclid","gclid")]
+    tracking = {"fbclid", "gclid", "at_medium", "at_campaign", "at_link_id",
+                "at_link_type", "at_ptr_name", "at_format", "at_bbc_team"}
+    q = [(k, v) for k, v in parse_qsl(p.query) if not k.startswith("utm_") and k not in tracking]
     return urlunsplit((p.scheme,p.netloc.lower(),p.path.rstrip("/"),urlencode(q),""))
+
+
+def source_key(url):
+    parsed = urlsplit(canonical(url))
+    host = (parsed.hostname or "").removeprefix("www.")
+    if host == "bbc.co.uk":
+        host = "bbc.com"
+    return (host, parsed.path, tuple(sorted(parse_qsl(parsed.query))))
 
 
 def date_of(entry):
@@ -162,7 +172,7 @@ def rank(articles,prior):
     return sorted(unique,key=lambda a:a["priority"],reverse=True)
 
 
-def collect():
+def collect(excluded_sources=()):
     now=dt.datetime.now(dt.timezone.utc)
     prior=previous_titles()
     articles={k:[] for k in FEEDS}
@@ -171,14 +181,14 @@ def collect():
         tasks=[pool.submit(read_feed,k,u,now) for k,urls in FEEDS.items() for u in urls]
         for task in cf.as_completed(tasks):
             items,report=task.result()
-            articles[report["category"]].extend(items)
+            articles[report["category"]].extend(a for a in items if source_key(a["url"]) not in excluded_sources)
             reports.append(report)
         for k in FEEDS:
             if k=="Today's Deep Dive": continue
             if sum(a["age_hours"]<=24 for a in articles[k])<6 or len({a["publisher"] for a in articles[k]})<3:
                 url=f"https://news.google.com/rss/search?q={FALLBACK[k].replace(chr(38), chr(37)+chr(50)+chr(54))}+when:3d&hl=en-US&gl=US&ceid=US:en"
                 items,report=read_feed(k,url,now)
-                articles[k].extend(items)
+                articles[k].extend(a for a in items if source_key(a["url"]) not in excluded_sources)
                 reports.append(report)
         selected=[]
         for k,items in articles.items():
@@ -195,7 +205,7 @@ def collect():
                     LOG.info("Deep Dive candidate: %s; query: %s",anchor["title"],query)
                     extra,report=read_feed(k,"https://news.google.com/rss/search?q="+quote_plus(query+" when:3d")+"&hl=en-US&gl=US&ceid=US:en",now)
                     reports.append(report)
-                    related=[a for a in candidates+extra if a["url"]!=anchor["url"] and similarity(a["title"],anchor["title"])>=.18]
+                    related=[a for a in candidates+extra if source_key(a["url"]) != source_key(anchor["url"]) and source_key(a["url"]) not in excluded_sources and similarity(a["title"],anchor["title"]) >= .18]
                     group=[anchor]+rank(related,prior)[:9]
                     if len({a["publisher"] for a in group})>=2:
                         groups.append(group)

@@ -1,0 +1,27 @@
+name: Editorial regression checks
+on:
+  pull_request:
+    paths:
+      - editorial.py
+      - research_briefing.py
+      - research_pipeline.py
+      - validate.py
+      - update_feed.py
+      - test_editorial.py
+      - test_fixtures/editorial/**
+      - .github/workflows/editorial-check.yml
+      - .github/workflows/podcast.yml
+  push:
+    branches: ['fix/editorial-validation']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile editorial.py research_briefing.py research_pipeline.py validate.py update_feed.py
+      - run: python -m unittest discover -v

@@ -1,0 +1,156 @@
+"""Plan distinct coverage and check the exact paragraphs that will be published."""
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from pathlib import Path
+
+from presentation import SECTIONS
+from research_pipeline import similarity, source_key
+
+SOURCE_LINK = re.compile(r"\[Source\]\((https?://[^\s)]+)\)")
+MIN_PARAGRAPH_WORDS = 35
+MAX_EPISODE_WORDS = 3000
+
+
+def paragraphs_from_markdown(text):
+    section = ""
+    for block in re.split(r"\n\s*\n", text.strip()):
+        if block.startswith("## "):
+            section = block[3:].strip()
+        elif section in SECTIONS:
+            yield section, SOURCE_LINK.sub("", block).strip(), SOURCE_LINK.findall(block)
+
+
+def tokens(text):
+    return re.findall(r"\w+", text.casefold())
+
+
+def paragraph_digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def near_duplicate(first, second):
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    if min(len(first), len(second)) < 20:
+        return False
+    first_words, second_words = set(first), set(second)
+    if len(first_words & second_words) / min(len(first_words), len(second_words)) < .68:
+        return False
+    return SequenceMatcher(None, first, second, autojunk=False).ratio() >= .74
+
+
+@dataclass
+class History:
+    topics: list = field(default_factory=list)
+    paragraphs: list = field(default_factory=list)
+    sources: set = field(default_factory=set)
+
+
+def load_history(day, directory=Path("site")):
+    history = History()
+    metadata = directory / "history.json"
+    records = json.loads(metadata.read_text()) if metadata.exists() else {}
+    paths = sorted(p for p in (directory / "episodes").glob("*.md") if p.stem < day)[-8:]
+    for path in paths:
+        record = records.get(path.stem, {})
+        if record.get("technical_test"):
+            continue
+        topics = record.get("editorial_topics")
+        if topics:
+            history.topics.extend({"date": path.stem, **topic} for topic in topics)
+        for section, paragraph, urls in paragraphs_from_markdown(path.read_text(encoding="utf-8")):
+            history.paragraphs.append((path.stem, section, tokens(paragraph)))
+            history.sources.update(map(source_key, urls))
+            if not topics:
+                # Older episodes have only Markdown. Keep a short lead for review.
+                history.topics.append({
+                    "date": path.stem,
+                    "section": section,
+                    "topic": " ".join(paragraph.split()[:16]),
+                    "sources": urls,
+                })
+    return history
+
+
+def plan_sources(articles, history):
+    """Give shared articles or near-identical headlines one regular section."""
+    plan = {section: [] for section in SECTIONS}
+    groups = []
+    for article in articles:
+        if not article["url"].startswith("https://") or source_key(article["url"]) in history.sources:
+            continue
+        if article["category"] == SECTIONS[-1]:
+            plan[SECTIONS[-1]].append(article)
+            continue
+        matches = [
+            group for group in groups
+            if any(source_key(article["url"]) == source_key(item["url"])
+                   or similarity(article["title"], item["title"]) >= .60 for item in group)
+        ]
+        group = [article]
+        for match in matches:
+            group.extend(match)
+            groups.remove(match)
+        groups.append(group)
+    for cluster, group in enumerate(groups, 1):
+        choices = {item["category"] for item in group}
+        section = min(choices, key=lambda name: (len(plan[name]), SECTIONS.index(name)))
+        seen = set()
+        # Include corroborating sources from other buckets when available.
+        for item in group:
+            key = source_key(item["url"])
+            if key not in seen:
+                plan[section].append({**item, "story_cluster": cluster})
+                seen.add(key)
+    return plan
+
+
+def check_paragraphs(paragraphs, history, accepted=()):
+    """Return all repeats with their original location, including repaired text."""
+    errors = []
+    previous = []
+    for index, paragraph in enumerate(paragraphs, 1):
+        words = tokens(paragraph)
+        match = next(
+            ((date, label) for date, label, old in (*previous, *accepted, *history.paragraphs)
+             if near_duplicate(words, old)), None
+        )
+        if match:
+            date, label = match
+            errors.append(f"paragraph {index} repeats {label}" + (f" from {date}" if date else " in this episode"))
+        previous.append(("", f"paragraph {index}", words))
+    return errors
+
+
+def check_review(response, paragraphs, sources, section, previous_dates):
+    """Require a verdict for every paragraph and bind it to its cited evidence."""
+    verdicts = response.get("verdicts") if isinstance(response, dict) else None
+    if not isinstance(verdicts, list) or len(verdicts) != len(paragraphs):
+        raise ValueError("Editorial review did not return one verdict per paragraph")
+    topics = []
+    for index, (verdict, paragraph) in enumerate(zip(verdicts, paragraphs), 1):
+        if not isinstance(verdict, dict) or verdict.get("paragraph") != index:
+            raise ValueError("Editorial verdicts are missing or out of order")
+        status = verdict.get("status")
+        topic = verdict.get("topic")
+        topic = topic.strip() if isinstance(topic, str) else ""
+        if status in ("unsupported", "repeat"):
+            raise ValueError(f"Editorial review rejected paragraph {index}: {status}. {verdict.get('reason', '')}")
+        if status not in ("new_story", "new_development") or not topic or len(topic.split()) > 18:
+            raise ValueError(f"Editorial review did not identify a valid topic for paragraph {index}")
+        if status == "new_development":
+            previous_day = verdict.get("previous_date", "")
+            if not isinstance(previous_day, str) or previous_day not in previous_dates or not any(sources[i]["published"][:10] > previous_day for i in paragraph["sources"]):
+                raise ValueError(f"No newer dated evidence for follow-up in paragraph {index}")
+        topics.append({
+            "section": section,
+            "topic": topic,
+            "paragraph_sha256": paragraph_digest(paragraph["text"]),
+            "sources": [sources[i]["url"] for i in paragraph["sources"]],
+        })
+    return topics
