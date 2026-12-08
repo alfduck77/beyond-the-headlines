@@ -2,7 +2,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from research_pipeline import FEEDS, allowed_url, deep_candidates, diverse, extract, publisher
+from research_pipeline import FEEDS, allowed_url, deep_candidates, diverse, extract, prefer_readable, publisher
 
 
 def item(host, title, evidence, category="World Affairs & Geopolitics"):
@@ -46,3 +46,19 @@ class PublisherSources(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertTrue(all(a["category"] == "Today's Deep Dive" for a in results))
         self.assertEqual(len({a["body"] for a in results}), 2)
+
+    def test_readable_articles_come_before_headline_only_items(self):
+        thin = item("france.example", "Headline only", "")
+        readable = item("npr.org", "Full report", "reporting " * 150)
+        second = item("bbc.com", "Another full report", "detail " * 150)
+        self.assertEqual(prefer_readable([thin, readable, second], 2), [readable, second])
+
+    def test_headline_only_items_fill_remaining_places(self):
+        thin = item("un.org", "Statement", "short summary")
+        readable = item("npr.org", "Full report", "reporting " * 150)
+        self.assertEqual(prefer_readable([thin, readable], 5), [readable, thin])
+
+    def test_blocked_feeds_removed(self):
+        urls = [u for urls in FEEDS.values() for u in urls]
+        for blocked in ("theguardian.com", "fda.gov", "france24.com", "crisisgroup.org", "plos.org"):
+            self.assertFalse(any(blocked in u for u in urls), blocked)

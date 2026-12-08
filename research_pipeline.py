@@ -19,9 +19,10 @@ FEEDS = {
         "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
         "https://rss.dw.com/rdf/rss-en-world",
         "https://www.aljazeera.com/xml/rss/all.xml",
-        "https://www.crisisgroup.org/rss.xml",
-        "https://www.france24.com/en/rss",
-        "https://www.theguardian.com/world/rss"
+        "https://www.cbsnews.com/latest/rss/world",
+        "https://rss.csmonitor.com/feeds/world",
+        "https://abcnews.go.com/abcnews/internationalheadlines",
+        "https://www.independent.co.uk/news/world/rss"
     ],
     "Government, Law & Public Policy": [
         "https://feeds.npr.org/1014/rss.xml",
@@ -30,17 +31,19 @@ FEEDS = {
         "https://www.justice.gov/news/rss?type=press_release",
         "https://www.propublica.org/feeds/propublica/main",
         "https://www.scotusblog.com/feed/",
-        "https://www.theguardian.com/us-news/us-politics/rss"
+        "https://www.cbsnews.com/latest/rss/politics",
+        "https://rollcall.com/feed/",
+        "https://www.courthousenews.com/feed/",
+        "https://rss.csmonitor.com/feeds/usa"
     ],
     "Health, Medicine & Longevity": [
         "https://feeds.npr.org/1128/rss.xml",
         "https://www.sciencedaily.com/rss/health_medicine.xml",
         "https://feeds.bbci.co.uk/news/health/rss.xml",
-        "https://journals.plos.org/plosmedicine/feed/atom",
         "https://kffhealthnews.org/feed/",
         "https://tools.cdc.gov/api/v2/resources/media/342778.rss?max=20",
-        "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml",
-        "https://www.statnews.com/feed/"
+        "https://www.statnews.com/feed/",
+        "https://www.medpagetoday.com/rss/headlines.xml"
     ],
     "Science, Energy & Engineering": [
         "https://www.nasa.gov/rss/dyn/breaking_news.rss",
@@ -50,27 +53,39 @@ FEEDS = {
         "https://www.eia.gov/rss/todayinenergy.xml",
         "https://www.sciencealert.com/feed",
         "https://www.sciencenews.org/feed",
-        "https://www.theguardian.com/science/rss"
+        "https://news.mit.edu/rss/feed",
+        "https://insideclimatenews.org/feed/",
+        "https://feeds.arstechnica.com/arstechnica/science"
     ],
     "Today's Deep Dive": [
         "https://www.sciencedaily.com/rss/all.xml",
         "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
         "https://www.icij.org/feed/",
         "https://www.quantamagazine.org/feed/",
-        "https://www.themarshallproject.org/rss/recent.rss"
+        "https://www.themarshallproject.org/rss/recent.rss",
+        "https://nautil.us/feed/",
+        "https://grist.org/feed/",
+        "https://www.smithsonianmag.com/rss/latest_articles/",
+        "https://theconversation.com/us/articles.atom",
+        "https://e360.yale.edu/feed.xml",
+        "https://news.mongabay.com/feed/"
     ]
 }
 FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
 HEADERS = {"User-Agent":"Mozilla/5.0 (compatible; BeyondTheHeadlines/2.0)"}
 ALLOWED_DOMAINS = (
-    "aljazeera.com", "bbc.co.uk", "bbc.com", "bbci.co.uk", "carbonbrief.org", "cdc.gov",
-    "crisisgroup.org", "dw.com", "eia.gov", "fda.gov", "france24.com", "icij.org",
-    "justice.gov", "kffhealthnews.org", "nasa.gov", "news.google.com", "npr.org",
-    "plos.org", "propublica.org", "quantamagazine.org", "sciencealert.com",
-    "sciencedaily.com", "sciencenews.org", "scotusblog.com", "spectrum.ieee.org",
-    "stateline.org", "statnews.com", "supremecourt.gov", "theguardian.com",
-    "thehill.com", "themarshallproject.org", "un.org",
+    "abcnews.go.com", "aljazeera.com", "arstechnica.com", "bbc.co.uk", "bbc.com", "bbci.co.uk",
+    "carbonbrief.org", "cbsnews.com", "cdc.gov", "courthousenews.com", "csmonitor.com",
+    "dw.com", "e360.yale.edu", "eia.gov", "grist.org", "icij.org", "independent.co.uk",
+    "insideclimatenews.org", "justice.gov", "kffhealthnews.org", "medpagetoday.com",
+    "mongabay.com", "nasa.gov", "nautil.us", "news.google.com", "news.mit.edu", "npr.org",
+    "propublica.org", "quantamagazine.org", "rollcall.com", "sciencealert.com",
+    "sciencedaily.com", "sciencenews.org", "scotusblog.com", "smithsonianmag.com",
+    "spectrum.ieee.org", "stateline.org", "statnews.com", "supremecourt.gov",
+    "theconversation.com", "thehill.com", "themarshallproject.org", "un.org",
 )
+# Articles with at least this much readable text are preferred over headline-only items.
+READABLE_WORDS = 120
 
 
 def allowed_url(url):
@@ -253,6 +268,13 @@ def diverse(ranked, limit):
     return selected
 
 
+def prefer_readable(rows, limit):
+    """Keep ranked order, but use articles with readable text before headline-only items."""
+    readable = [a for a in rows if len(a.get("body", "").split()) >= READABLE_WORDS]
+    thin = [a for a in rows if len(a.get("body", "").split()) < READABLE_WORDS]
+    return (readable + thin)[:limit]
+
+
 def deep_candidates(articles, prior, pool, cache):
     """Compare potential leads from each desk against the full direct-feed pool."""
     deep = "Today's Deep Dive"
@@ -332,13 +354,17 @@ def collect():
                 items,report=read_feed(k,url,now)
                 articles[k].extend(items)
                 reports.append(report)
-        selected = []
+        shortlist = []
         for desk, items in articles.items():
             if desk != "Today's Deep Dive":
-                selected.extend(diverse(rank(items, prior), 14))
-        unique = {a["url"]: a for a in selected}
+                shortlist.extend(diverse(rank(items, prior), 24))
+        unique = {a["url"]: a for a in shortlist}
         cache = {a["url"]: a for a in pool.map(extract, unique.values())}
-        selected = [{**cache[a["url"]], "category": a["category"]} for a in selected]
+        selected = []
+        for desk in articles:
+            if desk != "Today's Deep Dive":
+                rows = [{**cache[a["url"]], "category": a["category"]} for a in shortlist if a["category"] == desk]
+                selected.extend(prefer_readable(rows, 14))
         selected.extend(deep_candidates(articles, prior, pool, cache))
         LOG.info("Article extraction complete: %d of %d with text",sum(bool(a.get("body")) for a in selected),len(selected))
     for i,a in enumerate(selected,1):
