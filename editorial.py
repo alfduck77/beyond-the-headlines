@@ -284,19 +284,38 @@ def cross_desk_repeat(text, section, accepted):
     return ""
 
 
+def reporting_sentences(text):
+    return [terms(sentence) for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)]
+
+
 def possible_follow_ups(paragraphs, history):
-    """Identify reworded coverage that needs an explicit new development."""
+    """Catch prior coverage even when it occupies just one sentence of a new story."""
     previous = [(day, section, terms(" ".join(words))) for day, section, words in history.paragraphs]
     matches = {}
     for index, paragraph in enumerate(paragraphs, 1):
-        words = terms(paragraph["text"])
+        text = paragraph["text"]
+        words = terms(text)
+        sentences = reporting_sentences(text)
         for day, section, earlier in previous:
             shared = words & earlier
-            if len(shared) >= 14 and len(shared) / min(len(words), len(earlier)) >= .40:
+            embedded = any(len(sentence & earlier) >= 10 and len(sentence & earlier) / len(sentence) >= .60
+                           and len((sentence & earlier) & sentences[0]) < 3
+                           for sentence in sentences[1:])
+            if embedded or (len(shared) >= 14 and len(shared) / min(len(words), len(earlier)) >= .40):
                 current = matches.get(index)
-                if current is None or (day, len(shared)) > (current["date"], len(current["shared_terms"])):
-                    matches[index] = {"date": day, "section": section, "shared_terms": sorted(shared)}
+                if current is None or (embedded, day, len(shared)) > (
+                        current["embedded"], current["date"], len(current["shared_terms"])):
+                    matches[index] = {"date": day, "section": section, "shared_terms": sorted(shared),
+                                      "embedded": embedded}
     return matches
+
+
+def repeated_review_topic(verdict, previous):
+    """A second paragraph with the same review topic and evidence adds no Deep Dive coverage."""
+    topic = tokens(verdict["topic"])
+    passages = set(verdict.get("supporting_passages", []))
+    return bool(passages and any(tokens(other["topic"]) == topic
+                and passages.intersection(other.get("supporting_passages", [])) for other in previous))
 
 
 def check_review(response, paragraphs, sources, section, previous_dates, possible_matches=None):
@@ -317,6 +336,8 @@ def check_review(response, paragraphs, sources, section, previous_dates, possibl
         if status not in ("new_story", "new_development") or not topic or len(topic.split()) > 18:
             raise ValueError(f"Editorial review did not identify a valid topic for paragraph {index}")
         match = possible_matches.get(index)
+        if match and match.get("embedded"):
+            raise ValueError(f"Paragraph {index} embeds a repeated story from {match['date']}; remove the unrelated recap")
         if match and (status != "new_development" or verdict.get("previous_date") != match["date"]):
             raise ValueError(f"Paragraph {index} overlaps coverage from {match['date']}; identify a sourced material development or replace it")
         if status == "new_development":
@@ -326,6 +347,7 @@ def check_review(response, paragraphs, sources, section, previous_dates, possibl
         topics.append({
             "section": section,
             "topic": topic,
+            "previous_date": verdict["previous_date"] if status == "new_development" else "",
             "paragraph_sha256": paragraph_digest(paragraph["text"]),
             "sources": [sources[i]["url"] for i in paragraph["sources"]],
         })

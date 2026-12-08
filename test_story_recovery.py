@@ -27,6 +27,48 @@ def load_pipeline():
 
 
 class StoryRecoveryTests(unittest.TestCase):
+    def test_permanent_api_failures_are_not_retried(self):
+        pipeline = load_pipeline()
+        for code, details, message in [
+            (400, "API_KEY_INVALID", "credentials"),
+            (401, "", "credentials"),
+            (429, "GenerateRequestsPerDayPerProject", "quota"),
+            (429, "", "quota"),
+        ]:
+            with self.subTest(code=code, details=details), self.assertRaisesRegex(pipeline.GeminiBlocked, message):
+                pipeline.retryable_gemini_error(SimpleNamespace(code=code, details=details))
+        for code, details in [(429, "GenerateRequestsPerMinutePerProject"), (503, ""), (504, "")]:
+            self.assertTrue(pipeline.retryable_gemini_error(SimpleNamespace(code=code, details=details)))
+        self.assertFalse(pipeline.retryable_gemini_error(SimpleNamespace(code=404)))
+        self.assertTrue(pipeline.retryable_gemini_error(pipeline.TransportError("timeout")))
+
+    def test_saved_review_retries_only_temporary_responses(self):
+        pipeline = load_pipeline()
+
+        class ProviderError(Exception):
+            def __init__(self, code):
+                self.code = code
+
+        paragraphs = [{"text": "A saved paragraph", "sources": ["S001"]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            with patch.object(pipeline.genai.errors, "APIError", ProviderError), \
+                    patch.object(pipeline, "review_section", side_effect=[ProviderError(503), ["approved"]]) as review, \
+                    patch.object(pipeline.time, "sleep"):
+                entry = {}
+                args = (object(), "gemini", SECTION, paragraphs, {}, History(), [], path, "test", entry)
+                self.assertEqual(pipeline.review_saved_draft(*args), ["approved"])
+                self.assertEqual(review.call_count, 2)
+                self.assertEqual(review.call_args_list[0], review.call_args_list[1])
+                self.assertEqual(entry["review_retries"], [503])
+                self.assertFalse(path.exists())
+                review.reset_mock(side_effect=True)
+                review.side_effect = ProviderError(429)
+                with self.assertRaisesRegex(pipeline.GeminiBlocked, "quota"):
+                    pipeline.review_saved_draft(*args)
+                self.assertEqual(review.call_count, 1)
+                self.assertEqual(json.loads(path.read_text())["paragraphs"], paragraphs)
+
     def test_retry_loads_approved_story_and_reviews_saved_draft(self):
         pipeline = load_pipeline()
         stories = [

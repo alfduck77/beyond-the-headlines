@@ -9,9 +9,6 @@ on:
   schedule:
     - cron: '15 14,15,16,17 * * *'
       timezone: 'America/Chicago'
-  push:
-    branches: [main]
-    paths: [briefing.json]
 permissions:
   contents: read
   pages: write
@@ -54,13 +51,13 @@ jobs:
               print('skip='+str(skip).lower(), file=f)
           PY
       - uses: actions/cache@v5
-        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        if: steps.timing.outputs.skip != 'true'
         with:
           path: .draft-cache
           key: draft-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: draft-
       - name: Research and draft new episode
-        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        if: steps.timing.outputs.skip != 'true'
         env:
           FRESH_DRAFT: ${{ inputs.fresh_draft }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -71,12 +68,12 @@ jobs:
           python presentation.py
           python research_briefing.py
       - uses: actions/cache/save@v5
-        if: failure() && github.event_name != 'push'
+        if: failure()
         with:
           path: .draft-cache
           key: draft-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload research diagnostics
-        if: always() && github.event_name != 'push'
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: research-diagnostics
@@ -84,7 +81,19 @@ jobs:
           if-no-files-found: ignore
       - name: Validate briefing
         if: steps.timing.outputs.skip != 'true'
-        run: python validate.py
+        run: |
+          python - <<'PYCODE'
+          import json
+          from datetime import datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          job = json.loads(Path("briefing.json").read_text(encoding="utf-8"))
+          today = datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+          if job.get("technical_test") or job.get("date") != today:
+              raise SystemExit("Production requires today's briefing and rejects technical tests.")
+          PYCODE
+          python validate.py
       - name: Install audio dependencies
         if: steps.timing.outputs.skip != 'true'
         run: |

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from editorial import (
     MIN_PARAGRAPH_WORDS, check_paragraphs, cross_desk_repeat, episode_word_bounds, load_history,
-    paragraph_digest, paragraphs_from_markdown,
+    paragraph_digest, paragraphs_from_markdown, possible_follow_ups, repeated_review_topic,
 )
 from presentation import SECTIONS
 from research_pipeline import source_key
@@ -72,13 +72,22 @@ else:
                 raise ValueError(f"No reviewed story for {section}")
         used_by_section = {}
         seen_desks = []
-        for (section, body, urls), verdict in zip(rows, reviewed):
+        deep_topics = []
+        prior_matches = possible_follow_ups([{"text": body} for _, body, _ in rows], history)
+        for index, ((section, body, urls), verdict) in enumerate(zip(rows, reviewed), 1):
             if len(body.split()) < MIN_PARAGRAPH_WORDS or not urls:
                 raise ValueError(f"Missing substantive paragraph or evidence in {section}")
             if (not isinstance(verdict, dict) or section != verdict.get("section")
                     or not verdict.get("topic") or urls != verdict.get("sources")
                     or paragraph_digest(body) != verdict.get("paragraph_sha256")):
                 raise ValueError(f"Editorial review does not match the paragraph in {section}")
+            match = prior_matches.get(index)
+            if match and (match["embedded"] or verdict.get("previous_date") != match["date"]):
+                raise ValueError(f"Repeated reporting from {match['date']} in {section}")
+            if section == sections[-1]:
+                if repeated_review_topic(verdict, deep_topics):
+                    raise ValueError("Deep Dive repeats a reviewed topic using the same evidence")
+                deep_topics.append(verdict)
             previous = cross_desk_repeat(body, section, seen_desks)
             if previous:
                 raise ValueError(f"Repeated reporting across {previous} and {section}")

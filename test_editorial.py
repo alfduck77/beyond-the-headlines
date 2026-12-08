@@ -8,8 +8,9 @@ from pathlib import Path
 
 from editorial import (
     History, section_minimum, cross_desk_repeat, record_story_failure, check_paragraphs, check_review, episode_assignments, episode_word_bounds, load_history, paragraph_digest,
-    numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, section_rundown, possible_follow_ups, primary_story_cluster, tokens,
+    numbered_passages, verified_passage_ids, paragraphs_from_markdown, plan_sources, section_rundown, possible_follow_ups, repeated_review_topic, primary_story_cluster, tokens,
 )
+from numeric_evidence import normalized_numbers
 from presentation import SECTIONS
 
 ROOT = Path(__file__).resolve().parent
@@ -177,6 +178,42 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual([s["deep_topic"] for s in rundown[SECTIONS[-1]]], [1, 0])
         with self.assertRaisesRegex(ValueError, "repeated story"):
             episode_assignments(candidates, votes + votes[:1])
+
+    def test_rejects_repeat_hidden_in_a_different_story(self):
+        failures = json.loads((FIXTURES / "dec8-review-misses.json").read_text())
+        paragraph = {"text": failures["mixed_story"], "sources": ["S028"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            shutil.copytree(FIXTURES, directory / "episodes")
+            history = load_history("2026-12-08", directory)
+        matches = possible_follow_ups([paragraph], history)
+        self.assertEqual(matches[1]["date"], "2026-12-07")
+        self.assertTrue(matches[1]["embedded"])
+        verdict = {"paragraph": 1, "status": "new_development", "topic": "Arizona citizenship law",
+                   "previous_date": "2026-12-07"}
+        with self.assertRaisesRegex(ValueError, "embeds a repeated story"):
+            check_review({"verdicts": [verdict]}, [paragraph],
+                         {"S028": {"published": "2026-12-08", "url": "https://npr.org/s028"}},
+                         SECTIONS[1], {"2026-12-07"}, matches)
+        clean = paragraph["text"].split(" Meanwhile,")[0]
+        self.assertEqual(possible_follow_ups([{"text": clean}], history), {})
+
+    def test_deep_dive_rejects_repeated_topic_with_same_evidence(self):
+        failures = json.loads((FIXTURES / "dec8-review-misses.json").read_text())
+        first, repeated = failures["deep_dive_reviews"]
+        self.assertTrue(repeated_review_topic(repeated, [first]))
+        self.assertFalse(repeated_review_topic({**repeated, "topic": "Senate campaign financing"}, [first]))
+
+    def test_written_numbers_match_digits_without_losing_the_unit(self):
+        for written, digits in [
+            ("forty percent", "40%"), ("one hundred and twenty-five percent", "125%"),
+            ("one thousand two hundred people", "1,200 people"),
+            ("three hundred million dollars", "$300 million"),
+        ]:
+            with self.subTest(written=written):
+                self.assertEqual(normalized_numbers(written), normalized_numbers(digits, source=True))
+        self.assertTrue(normalized_numbers("forty percentage points") - normalized_numbers("40%", source=True))
+        self.assertTrue(normalized_numbers("forty-one percent") - normalized_numbers("40%", source=True))
 
     def test_primary_story_can_cite_related_reporting_from_a_second_cluster(self):
         sources = {
