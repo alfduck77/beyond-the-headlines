@@ -232,8 +232,7 @@ of at most 22 words, and event formatted as "full subject | action | specific de
 Use one identical event for the same underlying development, including across sections,
 headline angles and an acronym versus the full name. Set same_event_as to the lead ID
 of the matching option if the reports cover different aspects of a single development,
-or an empty string. References must point to a representative with its own empty
-same_event_as. Match the previous episode's event key unless there is a materially new
+or an empty string. Use only lead IDs from the input. Match the previous episode's event key unless there is a materially new
 development. Give each Deep Dive option three to seven distinct factual paragraph angles
 grounded in the supplied evidence. Use an empty angles list for regular stories.
 Return only JSON. Do not write the script.

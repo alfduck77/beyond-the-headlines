@@ -1,7 +1,7 @@
 import unittest
 
 from presentation import SECTIONS
-from event_register import create_register, verify_registered_story
+from event_register import create_register, link_event_keys, verify_registered_story
 
 
 class EventRegisterTests(unittest.TestCase):
@@ -50,6 +50,18 @@ class EventRegisterTests(unittest.TestCase):
         labels[5]["event"] = "NASA|announces correction|Moon north pole map"
         _, follow_up = create_register(plan, rundown, labels, [{"event": events[5]}])
         self.assertIn("announces correction", follow_up[science][0]["event"])
+
+    def test_gemini_duplicate_chains_and_cycles_form_one_group(self):
+        labels = {
+            "S001": {"event": "first", "same_event_as": "S002"},
+            "S002": {"event": "second", "same_event_as": "S003"},
+            "S003": {"event": "third", "same_event_as": "S001"},
+            "S004": {"event": "unrelated", "same_event_as": "unknown"},
+        }
+        keys = {label["event"]: label["event"] for label in labels.values()}
+        linked = link_event_keys(labels, keys, {"third"})
+        self.assertEqual([linked[key] for key in ("S001", "S002", "S003")], ["third"] * 3)
+        self.assertEqual(linked["S004"], "unrelated")
 
     def test_final_validation_checks_section_sources_and_angles(self):
         event = "alexandria ocasio cortez|announces candidacy|2028 senate"

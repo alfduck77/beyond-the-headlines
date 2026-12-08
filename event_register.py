@@ -32,6 +32,26 @@ def canonical_events(values):
             for value, (subject, action, detail) in parsed.items()}
 
 
+def link_event_keys(labels, keys, excluded):
+    """Resolve duplicate chains and cycles without requiring the model to choose a root."""
+    parents = {}
+
+    def root(key):
+        while key in parents:
+            key = parents[key]
+        return key
+
+    for lead, label in labels.items():
+        target = label.get("same_event_as")
+        if not isinstance(target, str) or not target or target == lead or target not in labels:
+            continue
+        first, second = root(keys[label["event"]]), root(keys[labels[target]["event"]])
+        if first != second:
+            preferred, other = sorted((first, second), key=lambda key: (key not in excluded, key))
+            parents[other] = preferred
+    return {lead: root(keys[label["event"]]) for lead, label in labels.items()}
+
+
 def create_register(plan, rundown, labels, coverage):
     """Join equivalent source groups and reserve primary and backup Deep Dive events."""
     candidates = {story["sources"][0] for stories in rundown.values() for story in stories}
@@ -52,6 +72,7 @@ def create_register(plan, rundown, labels, coverage):
     previous = [row["event"] for row in coverage if row.get("event")]
     keys = canonical_events(previous + [label.get("event") for label in labels])
     excluded = {keys[value] for value in previous}
+    linked_keys = link_event_keys(by_lead, keys, excluded)
     # Displacement milestone grouping also protects editions where providers' headlines
     # focus on different aspects of the same event.
     rundown = consolidate_rundown(plan, rundown)
@@ -61,11 +82,7 @@ def create_register(plan, rundown, labels, coverage):
     for section in (deep, *SECTIONS[:-1]):
         for story in rundown[section]:
             label = by_lead[story["sources"][0]]
-            equivalent = label.get("same_event_as")
-            if equivalent and (not isinstance(equivalent, str) or equivalent not in by_lead
-                               or by_lead[equivalent].get("same_event_as")):
-                raise ValueError("Event links must point directly to one existing representative")
-            key = keys[by_lead[equivalent]["event"] if equivalent else label["event"]]
+            key = linked_keys[story["sources"][0]]
             if key in excluded:
                 continue
             if key in owners:
