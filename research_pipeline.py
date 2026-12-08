@@ -4,23 +4,75 @@ import datetime as dt
 import email.utils
 import hashlib
 import json
+from itertools import zip_longest
 import logging
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin, quote_plus
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 
 LOG = logging.getLogger(__name__)
 FEEDS = {
- "World Affairs & Geopolitics": ["https://feeds.bbci.co.uk/news/world/rss.xml","https://feeds.npr.org/1004/rss.xml","https://news.un.org/feed/subscribe/en/news/all/rss.xml"],
- "Government, Law & Public Policy": ["https://feeds.npr.org/1014/rss.xml","https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml"],
- "Health, Medicine & Longevity": ["https://feeds.npr.org/1128/rss.xml","https://www.sciencedaily.com/rss/health_medicine.xml"],
- "Science, Energy & Engineering": ["https://www.nasa.gov/rss/dyn/breaking_news.rss","https://www.sciencedaily.com/rss/matter_energy.xml"],
- "Today's Deep Dive": ["https://www.sciencedaily.com/rss/all.xml","https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"]
+    "World Affairs & Geopolitics": [
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
+        "https://feeds.npr.org/1004/rss.xml",
+        "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
+        "https://rss.dw.com/rdf/rss-en-world",
+        "https://www.aljazeera.com/xml/rss/all.xml",
+        "https://www.crisisgroup.org/rss.xml",
+        "https://www.france24.com/en/rss",
+        "https://www.theguardian.com/world/rss"
+    ],
+    "Government, Law & Public Policy": [
+        "https://feeds.npr.org/1014/rss.xml",
+        "https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml",
+        "https://stateline.org/feed/",
+        "https://www.justice.gov/news/rss?type=press_release",
+        "https://www.propublica.org/feeds/propublica/main",
+        "https://www.scotusblog.com/feed/",
+        "https://www.theguardian.com/us-news/us-politics/rss"
+    ],
+    "Health, Medicine & Longevity": [
+        "https://feeds.npr.org/1128/rss.xml",
+        "https://www.sciencedaily.com/rss/health_medicine.xml",
+        "https://feeds.bbci.co.uk/news/health/rss.xml",
+        "https://journals.plos.org/plosmedicine/feed/atom",
+        "https://kffhealthnews.org/feed/",
+        "https://tools.cdc.gov/api/v2/resources/media/342778.rss?max=20",
+        "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml",
+        "https://www.statnews.com/feed/"
+    ],
+    "Science, Energy & Engineering": [
+        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+        "https://www.sciencedaily.com/rss/matter_energy.xml",
+        "https://spectrum.ieee.org/feeds/feed.rss",
+        "https://www.carbonbrief.org/feed/",
+        "https://www.eia.gov/rss/todayinenergy.xml",
+        "https://www.sciencealert.com/feed",
+        "https://www.sciencenews.org/feed",
+        "https://www.theguardian.com/science/rss"
+    ],
+    "Today's Deep Dive": [
+        "https://www.sciencedaily.com/rss/all.xml",
+        "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+        "https://www.icij.org/feed/",
+        "https://www.quantamagazine.org/feed/",
+        "https://www.themarshallproject.org/rss/recent.rss"
+    ]
 }
 FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
 HEADERS = {"User-Agent":"Mozilla/5.0 (compatible; BeyondTheHeadlines/2.0)"}
-ALLOWED_DOMAINS=("npr.org","bbc.co.uk","bbc.com","bbci.co.uk","justice.gov","supremecourt.gov","thehill.com","news.un.org","un.org","sciencedaily.com","nasa.gov","news.google.com")
+ALLOWED_DOMAINS = (
+    "aljazeera.com", "bbc.co.uk", "bbc.com", "bbci.co.uk", "carbonbrief.org", "cdc.gov",
+    "crisisgroup.org", "dw.com", "eia.gov", "fda.gov", "france24.com", "icij.org",
+    "justice.gov", "kffhealthnews.org", "nasa.gov", "news.google.com", "npr.org",
+    "plos.org", "propublica.org", "quantamagazine.org", "sciencealert.com",
+    "sciencedaily.com", "sciencenews.org", "scotusblog.com", "spectrum.ieee.org",
+    "stateline.org", "statnews.com", "supremecourt.gov", "theguardian.com",
+    "thehill.com", "themarshallproject.org", "un.org",
+)
+
+
 def allowed_url(url):
     p=urlsplit(url)
     host=(p.hostname or "").lower()
@@ -104,10 +156,16 @@ def read_feed(category,url,now):
             age=(now-date).total_seconds()/3600
             if not -2<=age<=72:
                 continue
+            # FDA recall feeds still syndicate HTTP links to their HTTPS site.
+            if link.startswith("http://www.fda.gov/"):
+                link = "https://" + link[len("http://"):]
+            embedded = max((plain(c.get("value", "")) for c in e.get("content", [])
+                            if c.get("type", "text/html") in ("text/html", "text/plain", "application/xhtml+xml")),
+                           key=len, default="")
             articles.append({"category":category,"title":title,"url":link,
              "published":date.isoformat(),"age_hours":round(age,2),
              "publisher":e.get("source",{}).get("title") or urlsplit(link).hostname,
-             "summary":plain(e.get("summary"))[:1000]})
+             "feed_text":embedded[:5000], "summary":plain(e.get("summary"))[:1000]})
         report["eligible"]=len(articles)
         if not articles:
             report["status"]="empty_or_stale"
@@ -120,6 +178,10 @@ def read_feed(category,url,now):
 def extract(article):
     from bs4 import BeautifulSoup
     a=dict(article)
+    embedded = a.pop("feed_text", "")
+    if len(embedded.split()) >= 100:
+        a.update(body=embedded, extraction="publisher_feed_text")
+        return a
     if any(x in a["url"] for x in ("news.google.com","wsj.com")):
         a.update(body="",extraction="summary_only")
         return a
@@ -162,6 +224,96 @@ def rank(articles,prior):
     return sorted(unique,key=lambda a:a["priority"],reverse=True)
 
 
+def publisher(article):
+    host = (urlsplit(article["url"]).hostname or "").removeprefix("www.")
+    if host == "news.google.com":
+        return article["publisher"].casefold()
+    if host in ("bbc.com", "bbc.co.uk"):
+        return "bbc"
+    for domain in ALLOWED_DOMAINS:
+        if host == domain or host.endswith("." + domain):
+            return domain
+    return host
+
+
+def diverse(ranked, limit):
+    """Choose across publishers before taking more from the same newsroom."""
+    buckets = {}
+    for article in ranked:
+        buckets.setdefault(publisher(article), []).append(article)
+    selected = []
+    for group in zip_longest(*buckets.values()):
+        for article in group:
+            if article is not None and not any(
+                similarity(article["title"], prior["title"]) >= .70 for prior in selected
+            ):
+                selected.append(article)
+                if len(selected) == limit:
+                    return selected
+    return selected
+
+
+def deep_candidates(articles, prior, pool, cache):
+    """Compare potential leads from each desk against the full direct-feed pool."""
+    deep = "Today's Deep Dive"
+    desks = {}
+    index = {}
+    for desk, items in articles.items():
+        direct = [a for a in items if urlsplit(a["url"]).hostname != "news.google.com"]
+        desks[desk] = diverse(rank(direct, prior), 10)
+        for item in direct:
+            index.setdefault(item["url"], item)
+    corpus = [(a, terms(a["title"])) for a in index.values()]
+    pairs_by_desk = {}
+    for desk, leads in desks.items():
+        pairs = []
+        for lead in leads:
+            words = terms(lead["title"])
+            matches = []
+            for other, other_words in corpus:
+                if publisher(lead) == publisher(other):
+                    continue
+                overlap = len(words & other_words)
+                score = overlap / max(1, len(words | other_words))
+                if overlap >= 3 and score >= .19:
+                    matches.append((score, other))
+            if matches:
+                matches.sort(key=lambda pair: pair[0], reverse=True)
+                pairs.append((matches[0][0], lead, [a for _, a in matches[:6]]))
+        pairs_by_desk[desk] = sorted(pairs, key=lambda pair: pair[0], reverse=True)
+    groups = []
+    for tier in zip_longest(*pairs_by_desk.values()):
+        for candidate in sorted((c for c in tier if c), key=lambda c: c[0], reverse=True):
+            _, lead, others = candidate
+            if any(similarity(lead["title"], g[0]["title"]) >= .40 for g in groups):
+                continue
+            bundle = [lead, *others]
+            missing = {a["url"]: a for a in bundle if a["url"] not in cache}
+            cache.update((a["url"], a) for a in pool.map(extract, missing.values()))
+            usable = []
+            seen_publishers = set()
+            for article in bundle:
+                extracted = cache[article["url"]]
+                body = extracted["body"]
+                if len(body.split()) < 80 or publisher(article) in seen_publishers:
+                    continue
+                # A verbatim syndication or press-release copy adds no new evidence.
+                if any(similarity(body[:1200], a["body"][:1200]) > .70 for a in usable):
+                    continue
+                seen_publishers.add(publisher(article))
+                usable.append(extracted)
+            used_urls = {item["url"] for group in groups for item in group}
+            if any(item["url"] in used_urls for item in usable):
+                continue
+            if len(usable) >= 2 and usable[0]["url"] == lead["url"]:
+                groups.append([{**a, "category": deep, "deep_topic": len(groups)} for a in usable])
+            if len(groups) == 3:
+                return [a for group in groups for a in group]
+    if not groups:
+        raise RuntimeError("No Deep Dive topic with readable reporting from two publishers")
+    return [a for group in groups for a in group]
+
+
 def collect():
     now=dt.datetime.now(dt.timezone.utc)
     prior=previous_titles()
@@ -180,44 +332,14 @@ def collect():
                 items,report=read_feed(k,url,now)
                 articles[k].extend(items)
                 reports.append(report)
-        selected=[]
-        for k,items in articles.items():
-            ranked=rank(items,prior)
-            if k=="Today's Deep Dive" and ranked:
-                candidates=list(pool.map(extract,ranked[:12]))
-                anchors=sorted(candidates,key=lambda a:(bool(a["body"]),len(a["body"]),a["priority"]),reverse=True)
-                groups=[]
-                for anchor in anchors[:5]:
-                    if not anchor["body"]: continue
-                    if any(similarity(anchor["title"],g[0]["title"])>.45 for g in groups): continue
-                    words=re.findall(r"[A-Za-z0-9]+",anchor["title"])
-                    query=" ".join([w for w in words if w.lower() not in STOP][:6])
-                    LOG.info("Deep Dive candidate: %s; query: %s",anchor["title"],query)
-                    extra,report=read_feed(k,"https://news.google.com/rss/search?q="+quote_plus(query+" when:3d")+"&hl=en-US&gl=US&ceid=US:en",now)
-                    reports.append(report)
-                    related=[a for a in candidates+extra if a["url"]!=anchor["url"] and similarity(a["title"],anchor["title"])>=.18]
-                    group=[anchor]+rank(related,prior)[:9]
-                    if len({a["publisher"] for a in group})>=2:
-                        groups.append(group)
-                    if len(groups)>=3: break
-                groups.sort(key=lambda g:(sum(bool(a.get("body")) for a in g),len({a["publisher"] for a in g}),len(g)),reverse=True)
-                for index,group in enumerate(groups):
-                    for article in group:
-                        selected.append({**article,"deep_topic":index})
-                if not groups:
-                    raise RuntimeError("No Deep Dive topic with multiple publishers")
-                continue
-            # Keep up to 10, with diversity rather than 10 copies of a story.
-            keep=[]
-            for a in ranked:
-                if len(keep)>=10:
-                    break
-                if sum(similarity(a["title"],b["title"])>=.55 for b in keep)>=2:
-                    continue
-                keep.append(a)
-            selected.extend(keep)
-        LOG.info("Extracting %d selected articles",len(selected))
-        selected=list(pool.map(lambda a:a if "body" in a else extract(a),selected))
+        selected = []
+        for desk, items in articles.items():
+            if desk != "Today's Deep Dive":
+                selected.extend(diverse(rank(items, prior), 14))
+        unique = {a["url"]: a for a in selected}
+        cache = {a["url"]: a for a in pool.map(extract, unique.values())}
+        selected = [{**cache[a["url"]], "category": a["category"]} for a in selected]
+        selected.extend(deep_candidates(articles, prior, pool, cache))
         LOG.info("Article extraction complete: %d of %d with text",sum(bool(a.get("body")) for a in selected),len(selected))
     for i,a in enumerate(selected,1):
         a["id"]=f"S{i:03d}"
