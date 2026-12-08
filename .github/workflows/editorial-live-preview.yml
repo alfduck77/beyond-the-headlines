@@ -1,0 +1,79 @@
+name: Beyond the Headlines editorial preview
+on:
+  push:
+    branches: ['test/editorial-pr4-resume']
+    paths: ['.github/workflows/editorial-live-preview.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preview:
+    if: github.repository == 'alfduck77/beyond-the-headlines'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Restore published written editions
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import date
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          base = "https://alfduck77.github.io/beyond-the-headlines/"
+          site = Path("site")
+          directory = site / "episodes"
+          directory.mkdir(parents=True, exist_ok=True)
+
+          def fetch(path):
+              request = Request(base + path, headers={"User-Agent": "BTH-Editorial-Preview/1.0"})
+              with urlopen(request, timeout=30) as response:
+                  return response.read(2_000_000)
+
+          metadata = fetch("history.json")
+          history = json.loads(metadata)
+          if not isinstance(history, dict) or len(history) > 8:
+              raise ValueError("Invalid published episode history")
+          (site / "history.json").write_bytes(metadata)
+          for day, episode in history.items():
+              if date.fromisoformat(day).isoformat() != day:
+                  raise ValueError("Invalid retained date")
+              if not episode.get("technical_test"):
+                  (directory / f"{day}.md").write_bytes(fetch(f"episodes/{day}.md"))
+          PY
+      - name: Install research dependencies
+        run: python -m pip install google-genai requests feedparser beautifulsoup4
+      - name: Restore saved stories and research from earlier preview
+        uses: actions/download-artifact@v6
+        with:
+          artifact-ids: 16207445075
+          path: .
+          github-token: ${{ github.token }}
+          run-id: 48141818064
+      - name: Draft and validate with the existing Gemini configuration
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FRESH_DRAFT: 'false'
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: |
+          rm -f briefing.json
+          test -f .draft-cache/2026-12-08/story-lineup-v1.json
+          python research_briefing.py
+          python validate.py
+      - name: Upload preview script and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: editorial-preview
+          path: |
+            briefing.json
+            research-diagnostics.json
+            .draft-cache/*/expanded-editorial-v1.json
+            .draft-cache/*/story-*.json
+          include-hidden-files: true
+          retention-days: 3
+
