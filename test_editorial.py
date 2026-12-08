@@ -8,7 +8,7 @@ from pathlib import Path
 
 from editorial import (
     History, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
-    paragraphs_from_markdown, plan_sources, primary_story_cluster, tokens,
+    paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
 
@@ -38,7 +38,7 @@ class EditorialTests(unittest.TestCase):
             directory = Path(tmp)
             shutil.copytree(FIXTURES, directory / "episodes")
             results = {}
-            for path in sorted(FIXTURES.glob("*.md")):
+            for path in sorted(FIXTURES.glob("2026-12-*.md")):
                 history = load_history(path.stem, directory)
                 rows = list(paragraphs_from_markdown(path.read_text()))
                 results[path.stem] = check_paragraphs([body for _, body, _ in rows], history)
@@ -49,6 +49,28 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(sum("Health" in error for error in dec7), 6)
         self.assertEqual(sum("Science" in error for error in dec7), 4)
         self.assertEqual(sum("in this episode" in error for error in dec7), 3)
+
+    def test_live_rehearsal_catches_old_arch_story_under_new_link(self):
+        rehearsal = FIXTURES / "rehearsal-government.md"
+        paragraphs = [{"text": body, "sources": ["S001"]} for _, body, _ in
+                      paragraphs_from_markdown(rehearsal.read_text())]
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            shutil.copytree(FIXTURES, directory / "episodes",
+                            ignore=shutil.ignore_patterns("rehearsal-government.md"))
+            history = load_history("2026-12-08", directory)
+        matches = possible_follow_ups(paragraphs, history)
+        self.assertEqual({i: match["date"] for i, match in matches.items()},
+                         {1: "2026-12-07", 2: "2026-12-07"})
+        review = {"verdicts": [
+            {"paragraph": 1, "status": "new_development", "topic": "Charges upgraded",
+             "previous_date": "2026-12-07"},
+            {"paragraph": 2, "status": "new_story", "topic": "TikTok settlement arch funding"},
+        ]}
+        source = {"url": "https://npr.org/rehearsal", "published": "2026-12-08"}
+        with self.assertRaisesRegex(ValueError, "Paragraph 2 overlaps coverage from 2026-12-07"):
+            check_review(review, paragraphs, {"S001": source}, SECTIONS[1],
+                         {"2026-12-07"}, matches)
 
     def test_distinct_reporting_with_shared_words_passes(self):
         first, second = CLEAN_PARAGRAPHS[:2]

@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from presentation import SECTIONS
-from research_pipeline import similarity, source_key
+from research_pipeline import similarity, source_key, terms
 
 SOURCE_LINK = re.compile(r"\[Source\]\((https?://[^\s)]+)\)")
 MIN_PARAGRAPH_WORDS = 35
@@ -145,12 +145,28 @@ def check_paragraphs(paragraphs, history, accepted=()):
     return errors
 
 
-def check_review(response, paragraphs, sources, section, previous_dates):
+def possible_follow_ups(paragraphs, history):
+    """Identify reworded coverage that needs an explicit new development."""
+    previous = [(day, section, terms(" ".join(words))) for day, section, words in history.paragraphs]
+    matches = {}
+    for index, paragraph in enumerate(paragraphs, 1):
+        words = terms(paragraph["text"])
+        for day, section, earlier in previous:
+            shared = words & earlier
+            if len(shared) >= 14 and len(shared) / min(len(words), len(earlier)) >= .40:
+                current = matches.get(index)
+                if current is None or (day, len(shared)) > (current["date"], len(current["shared_terms"])):
+                    matches[index] = {"date": day, "section": section, "shared_terms": sorted(shared)}
+    return matches
+
+
+def check_review(response, paragraphs, sources, section, previous_dates, possible_matches=None):
     """Require a verdict for every paragraph and bind it to its cited evidence."""
     verdicts = response.get("verdicts") if isinstance(response, dict) else None
     if not isinstance(verdicts, list) or len(verdicts) != len(paragraphs):
         raise ValueError("Editorial review did not return one verdict per paragraph")
     topics = []
+    possible_matches = possible_matches or {}
     for index, (verdict, paragraph) in enumerate(zip(verdicts, paragraphs), 1):
         if not isinstance(verdict, dict) or verdict.get("paragraph") != index:
             raise ValueError("Editorial verdicts are missing or out of order")
@@ -161,6 +177,9 @@ def check_review(response, paragraphs, sources, section, previous_dates):
             raise ValueError(f"Editorial review rejected paragraph {index}: {status}. {verdict.get('reason', '')}")
         if status not in ("new_story", "new_development") or not topic or len(topic.split()) > 18:
             raise ValueError(f"Editorial review did not identify a valid topic for paragraph {index}")
+        match = possible_matches.get(index)
+        if match and (status != "new_development" or verdict.get("previous_date") != match["date"]):
+            raise ValueError(f"Paragraph {index} overlaps coverage from {match['date']}; identify a sourced material development or replace it")
         if status == "new_development":
             previous_day = verdict.get("previous_date", "")
             if not isinstance(previous_day, str) or previous_day not in previous_dates or not any(sources[i]["published"][:10] > previous_day for i in paragraph["sources"]):
