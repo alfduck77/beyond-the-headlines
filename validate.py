@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from editorial import (
-    MIN_PARAGRAPH_WORDS, check_paragraphs, episode_word_bounds, load_history,
+    MIN_PARAGRAPH_WORDS, check_paragraphs, cross_desk_repeat, episode_word_bounds, load_history,
     paragraph_digest, paragraphs_from_markdown,
 )
 from presentation import SECTIONS
@@ -71,6 +71,7 @@ else:
             if not any(label == section for label, _, _ in rows):
                 raise ValueError(f"No reviewed story for {section}")
         used_by_section = {}
+        seen_desks = []
         for (section, body, urls), verdict in zip(rows, reviewed):
             if len(body.split()) < MIN_PARAGRAPH_WORDS or not urls:
                 raise ValueError(f"Missing substantive paragraph or evidence in {section}")
@@ -78,6 +79,10 @@ else:
                     or not verdict.get("topic") or urls != verdict.get("sources")
                     or paragraph_digest(body) != verdict.get("paragraph_sha256")):
                 raise ValueError(f"Editorial review does not match the paragraph in {section}")
+            previous = cross_desk_repeat(body, section, seen_desks)
+            if previous:
+                raise ValueError(f"Repeated reporting across {previous} and {section}")
+            seen_desks.append((section, body))
             for url in urls:
                 key = source_key(url)
                 if key in history.sources:

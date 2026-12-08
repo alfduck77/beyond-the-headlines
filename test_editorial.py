@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from editorial import (
-    History, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
+    History, cross_desk_repeat, check_paragraphs, check_review, episode_word_bounds, load_history, paragraph_digest,
     paragraphs_from_markdown, plan_sources, possible_follow_ups, primary_story_cluster, tokens,
 )
 from presentation import SECTIONS
@@ -33,6 +33,14 @@ MORE_DETAIL = [
 
 
 class EditorialTests(unittest.TestCase):
+    def test_december_8_different_angles_on_same_event(self):
+        examples = json.loads((FIXTURES / "dec8-cross-desk.json").read_text())
+        world, government, science, deep = examples
+        self.assertEqual(cross_desk_repeat(government, "Government", [("World", world)]), "World")
+        self.assertEqual(cross_desk_repeat(deep, "Deep Dive", [("Science", science)]), "Science")
+        self.assertFalse(cross_desk_repeat(science, "Science", [("World", world)]))
+        self.assertFalse(cross_desk_repeat(deep, "Deep Dive", [("Deep Dive", science)]))
+
     def test_replay_december_5_to_7(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

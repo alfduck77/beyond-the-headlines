@@ -142,6 +142,25 @@ def check_paragraphs(paragraphs, history, accepted=()):
     return errors
 
 
+def cross_desk_repeat(text, section, accepted):
+    """Catch recurring events with multiple named entities and shared reporting details."""
+    def features(paragraph):
+        names = set(re.findall(r"\b[A-Z][A-Za-z-]{2,}\b", paragraph))
+        names -= {"The", "This", "That", "While", "During", "After", "United", "States"}
+        words = {w for w in terms(paragraph) if len(w) >= 4}
+        words -= {"their", "they", "them", "this", "that", "which", "with", "from", "have",
+                  "were", "been", "than", "under", "would", "also", "will", "could"}
+        return names, words
+
+    names, words = features(text)
+    for desk, previous in accepted:
+        if desk != section:
+            old_names, old_words = features(previous)
+            if len(names & old_names) >= 4 and len(words & old_words) >= 9:
+                return desk
+    return ""
+
+
 def possible_follow_ups(paragraphs, history):
     """Identify reworded coverage that needs an explicit new development."""
     previous = [(day, section, terms(" ".join(words))) for day, section, words in history.paragraphs]
