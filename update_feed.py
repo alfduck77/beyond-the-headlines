@@ -41,7 +41,7 @@ if not test:
 history[str(day)] = {"title": ("Beyond the Headlines: Technical Test" if test else f"Beyond the Headlines | {day.strftime('%B %d, %Y')}"), "description": ("One-time audio and RSS technical test; not a news edition." if test else "Daily news and deep dive. Written edition and sources available on the episode page."), "published":format_datetime(datetime.now(timezone.utc),usegmt=True),"duration":duration,"length":audio.stat().st_size,"technical_test":test}
 if job.get("editorial_topics"):
     history[str(day)]["editorial_topics"] = [
-        {key: topic[key] for key in ("section", "topic", "sources")}
+        {key: topic[key] for key in ("section", "topic", "sources", "event") if key in topic}
         for topic in job["editorial_topics"]
     ]
 written = site / "episodes" / f"{day}.md"

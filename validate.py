@@ -8,6 +8,7 @@ from editorial import (
     paragraph_digest, paragraphs_from_markdown, possible_follow_ups, repeated_review_topic,
 )
 from presentation import SECTIONS
+from event_register import verify_registered_story
 from research_pipeline import source_key
 
 job = json.loads(Path("briefing.json").read_text(encoding="utf-8"))
@@ -58,6 +59,9 @@ else:
     repeats = check_paragraphs([body for _, body, _ in rows], history)
     if repeats:
         raise ValueError("Editorial duplication: " + "; ".join(repeats))
+    if job.get("story_register") is not None and (
+            not isinstance(job["story_register"], dict) or not job["story_register"] or not reviewed):
+        raise ValueError("Story register requires completed editorial review")
     if reviewed is not None:
         if not isinstance(reviewed, list) or len(reviewed) != len(rows):
             raise ValueError("Missing editorial review for story paragraphs")
@@ -73,6 +77,11 @@ else:
         used_by_section = {}
         seen_desks = []
         deep_topics = []
+        register = job.get("story_register")
+        if register is None and any(isinstance(v, dict) and "event" in v for v in reviewed):
+            raise ValueError("Missing story register")
+        registered_used = set()
+        past_events = {t["event"] for t in history.topics if t.get("event")}
         prior_matches = possible_follow_ups([{"text": body} for _, body, _ in rows], history)
         for index, ((section, body, urls), verdict) in enumerate(zip(rows, reviewed), 1):
             if len(body.split()) < MIN_PARAGRAPH_WORDS or not urls:
@@ -81,6 +90,8 @@ else:
                     or not verdict.get("topic") or urls != verdict.get("sources")
                     or paragraph_digest(body) != verdict.get("paragraph_sha256")):
                 raise ValueError(f"Editorial review does not match the paragraph in {section}")
+            if register is not None:
+                verify_registered_story(section, urls, verdict, register, registered_used, past_events)
             match = prior_matches.get(index)
             if match and (match["embedded"] or verdict.get("previous_date") != match["date"]):
                 raise ValueError(f"Repeated reporting from {match['date']} in {section}")
