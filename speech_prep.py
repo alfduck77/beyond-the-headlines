@@ -99,7 +99,7 @@ def _prepare_speech(text, overrides):
     text = re.sub(r"(?<=\d)\s*%", " percent", text)
     # Both the baseball statistic and Equal Rights Amendment are initialisms.
     text = re.sub(r"\bERA\b", "E R A", text)
-    text = re.sub(r"\b(NFL|MLB|GDP|CPI|CEO|FBI|SEC|AI|UAW)\b", lambda m: " ".join(m[0]), text)
+    text = re.sub(r"\b(NFL|MLB|GDP|CPI|CEO|FBI|SEC|UAW)\b", lambda m: " ".join(m[0]), text)
     text = re.sub(r"(?<![\w$])\$(\d[\d,.]*)\s*(billion|million|trillion|[BMT]\b)", lambda m: m[1]+" "+{"b":"billion","m":"million","t":"trillion"}.get(m[2].lower(),m[2].lower())+" dollars", text, flags=re.I)
     text = re.sub(r"(?<![\w$])\$(\d[\d,]*(?:\.\d+)?)", r"\1 dollars", text)
     text = re.sub(r"\b(\d+)-(\d+)(?:-(\d+))?(\s+(?:overall\s+)?record\b)", lambda m: "record of "+m[1]+" wins and "+m[2]+" losses"+(" and "+m[3]+" ties" if m[3] else ""), text, flags=re.I)
@@ -119,6 +119,8 @@ def _prepare_speech(text, overrides):
             key = re.sub(r"[-‑–]", " ", m[0].casefold())
             return "["+m[0]+"](/"+lookup[key]["phonemes"]+"/)"
         text = re.sub(pattern, override, text, flags=re.I)
+    # Explicit letter-name phonemes prevent the tagger from reading A as an article.
+    text = re.sub(r"\bAI\b", "[AI](/ˌA ˈI/)", text)
     return text
 
 
