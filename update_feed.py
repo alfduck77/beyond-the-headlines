@@ -5,6 +5,51 @@ import xml.etree.ElementTree as ET
 import json
 import os
 import subprocess
+from html import escape
+from urllib.parse import urlsplit
+
+PUBLISHERS = {
+    "bbc.co.uk": "BBC", "bbc.com": "BBC", "cbsnews.com": "CBS News", "cnbc.com": "CNBC",
+    "npr.org": "NPR", "apnews.com": "AP", "reuters.com": "Reuters", "abcnews.go.com": "ABC News",
+    "nbcnews.com": "NBC News", "theguardian.com": "The Guardian", "aljazeera.com": "Al Jazeera",
+    "statnews.com": "STAT", "nih.gov": "NIH", "cdc.gov": "CDC", "nasa.gov": "NASA",
+    "sciencedaily.com": "ScienceDaily", "nature.com": "Nature", "pbs.org": "PBS",
+    "federalreserve.gov": "Federal Reserve", "sec.gov": "SEC", "politico.com": "Politico",
+}
+
+def publisher(url):
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    for domain, name in PUBLISHERS.items():
+        if host == domain or host.endswith("." + domain):
+            return name
+    return host or "Source"
+
+def show_notes(job, written_url):
+    """Episode notes in the GeminiPod style: what's covered, then every source, linked."""
+    sections, seen = {}, set()
+    for row in job.get("research_log") or []:
+        url, title = row.get("url", ""), (row.get("result") or "").strip()
+        if not url.startswith("https://") or not title or url in seen:
+            continue
+        seen.add(url)
+        sections.setdefault(row.get("section") or "Other", []).append((url, title))
+    if not sections:
+        return "Daily news and deep dive. Written edition and sources available on the episode page."
+    news = [s for s in sections if s != "Today's Deep Dive"]
+    parts = []
+    short = {"World Affairs & Geopolitics": "world affairs", "Government, Law & Public Policy": "government and policy",
+             "Health, Medicine & Longevity": "health", "Science, Energy & Engineering": "science and energy"}
+    names = [short.get(s, s) for s in news]
+    joined = ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
+    lead = "Today's briefing covers " + joined if names else "Today's briefing"
+    if "Today's Deep Dive" in sections:
+        lead += ", plus a deep dive: " + sections["Today's Deep Dive"][0][1]
+    parts.append(f"<p>{escape(lead)}.</p>")
+    for section, rows in sections.items():
+        items = "".join(f'<li><a href="{escape(u, quote=True)}">{escape(publisher(u))}: {escape(t)}</a></li>' for u, t in rows)
+        parts.append(f"<p><b>{escape(section)}</b></p><ul>{items}</ul>")
+    parts.append(f'<p><a href="{escape(written_url, quote=True)}">Written edition</a></p>')
+    return "".join(parts)
 
 base = os.environ["PODCAST_BASE_URL"].rstrip("/")
 site = Path("site")
@@ -38,7 +83,7 @@ if not test:
             if key != str(day):
                 for ext in ("mp3", "md"):
                     (site / "episodes" / f"{key}.{ext}").unlink(missing_ok=True)
-history[str(day)] = {"title": ("Beyond the Headlines: Technical Test" if test else f"Beyond the Headlines | {day.strftime('%B %d, %Y')}"), "description": ("One-time audio and RSS technical test; not a news edition." if test else "Daily news and deep dive. Written edition and sources available on the episode page."), "published":format_datetime(datetime.now(timezone.utc),usegmt=True),"duration":duration,"length":audio.stat().st_size,"technical_test":test}
+history[str(day)] = {"title": ("Beyond the Headlines: Technical Test" if test else f"Beyond the Headlines | {day.strftime('%B %d, %Y')}"), "description": ("One-time audio and RSS technical test; not a news edition." if test else show_notes(job, base+f"/episodes/{day}.md")), "published":format_datetime(datetime.now(timezone.utc),usegmt=True),"duration":duration,"length":audio.stat().st_size,"technical_test":test}
 if job.get("editorial_topics"):
     history[str(day)]["editorial_topics"] = [
         {key: topic[key] for key in ("section", "topic", "sources", "event") if key in topic}
@@ -69,8 +114,7 @@ ET.indent(rss)
 ET.ElementTree(rss).write(site/"feed.xml",encoding="utf-8",xml_declaration=True)
 ET.parse(site/"feed.xml")
 meta_path.write_text(json.dumps(history,indent=2),encoding="utf-8")
-from html import escape
-links = "".join(f'<li>{escape(history[k]["title"])}: <a href="episodes/{k}.mp3">Audio</a> | <a href="episodes/{k}.md">Written edition</a></li>' for k in keep)
+links ="".join(f'<li>{escape(history[k]["title"])}: <a href="episodes/{k}.mp3">Audio</a> | <a href="episodes/{k}.md">Written edition</a></li>' for k in keep)
 (site/"index.html").write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Beyond the Headlines</title><h1>Beyond the Headlines</h1><p><a href="feed.xml">Podcast RSS feed</a></p><ul>'+links+'</ul></html>',encoding="utf-8")
 (site/".nojekyll").touch()
 print(f"RSS validated; retained {len(keep)} episodes")
