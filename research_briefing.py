@@ -152,16 +152,23 @@ def retryable_gemini_error(exc):
     return exc.code != 404
 
 
+class DeskBudgetReached(RuntimeError):
+    """The current desk has exhausted its allowance, not the entire episode."""
+
+
 class PacedGemini:
     """Throttle all calls and retry an uncertain rate limit once on the same request."""
 
-    def __init__(self, models, max_calls=80):
+    def __init__(self, models, max_calls=55):
         self.models = models
         self.max_calls = max_calls
         self.calls = 0
+        self.desk_limit = None
         self.last_request = None
 
     def _request(self, **kwargs):
+        if self.desk_limit is not None and self.calls >= self.desk_limit:
+            raise DeskBudgetReached("Reserved model requests for later desks")
         if self.calls >= self.max_calls:
             raise GeminiBlocked(f"Request budget exhausted ({self.max_calls} calls); resume saved work")
         self.calls += 1
@@ -327,7 +334,7 @@ Do not invent evidence. Return only JSON.
                                                      section == "Today's Deep Dive"))
                     if cache_path:
                         checkpoint_json(cache_path, {"fingerprint": key, "labels": labels})
-                except (ValueError, genai.errors.APIError, TransportError) as exc:
+                except (ValueError, DeskBudgetReached, genai.errors.APIError, TransportError) as exc:
                     if isinstance(exc, (genai.errors.APIError, TransportError)):
                         retryable_gemini_error(exc)
                     report.setdefault("label_errors", []).append(
@@ -373,6 +380,8 @@ Return a JSON object with paragraphs, each with text and a sources array.
         raise ValueError("All assigned Deep Dive angles already covered")
     if story.get("correction"):
         prompt += "\nCorrect this specific prior rejection without adding unsupported claims: " + story["correction"] + "\n"
+    if story.get("max_words"):
+        prompt += f"\nKeep the total narration for this assignment at or below {story['max_words']} words. Do not pad to the target.\n"
     prompt += ("Write several distinct paragraphs on this one topic. Set each paragraph's angle to an available angle number. Use each number only once. Do not restate approved text."
                if deep else "Write exactly one paragraph on this story.")
     response = client.generate_content(
@@ -418,6 +427,18 @@ Return a JSON object with paragraphs, each with text and a sources array.
                 assignment.update(angle=angle, angle_blurb=available_angles.pop(angle))
             row["assignment"] = assignment
         usable.append(row)
+    if story.get("max_words"):
+        if deep:
+            fitted = []
+            remaining = story["max_words"]
+            for row in usable:
+                count = len(row["text"].split())
+                if count <= remaining:
+                    fitted.append(row)
+                    remaining -= count
+            usable = fitted
+        elif sum(len(row["text"].split()) for row in usable) > story["max_words"]:
+            raise ValueError("Draft exceeds the remaining word allowance")
     if not usable:
         raise ValueError("No usable paragraphs with valid citations and numerical evidence")
     return usable
@@ -427,13 +448,52 @@ def words_in(approved):
     return sum(len(p["text"].split()) for p, _ in approved)
 
 
+def episode_section_budget(base, earlier_words, later_targets):
+    """Share the episode's word budget, preserving substantial coverage in later desks."""
+    headings = sum(len(section.split()) for section in SECTIONS)
+    remaining_min = MIN_EPISODE_WORDS - headings - earlier_words
+    remaining_max = MAX_EPISODE_WORDS - headings - earlier_words
+    # The .88 floor is a planning preference, not a publication threshold.
+    preferred = round(base * .88)
+    later_preferred = sum(round(target * .88) for target in later_targets)
+    goal = max(preferred, remaining_min - sum(later_targets))
+    target = max(base, goal)
+    ceiling = min(max(round(base * 1.08), target + MIN_PARAGRAPH_WORDS),
+                  remaining_max - later_preferred)
+    ceiling = max(0, ceiling)
+    return min(target, ceiling), min(goal, ceiling), ceiling
+
+
+def reserved_calls(client, later_targets):
+    """Protect five regular story drafts plus two reviews, or eight Deep Dive calls.
+    If planning consumed too much, leave at least a draft and a review for this desk.
+    """
+    remaining = client.max_calls - client.calls
+    wanted = sum(8 if target == SECTIONS["Today's Deep Dive"] else 7 for target in later_targets)
+    return min(wanted + 1, max(0, remaining - 3))
+
+
 def draft_assigned_section(client, models, section, base, minimum, stories, sources,
-                           history, accepted, directory, report, save):
+                           history, accepted, directory, report, save, *, maximum=None):
     """Persist individual drafts and approvals, reviewing small batches to limit API calls."""
     deep = section == "Today's Deep Dive"
     best = []
     approved = []
     pending = []
+    maximum = round(base * 1.08) if maximum is None else maximum
+    if maximum < MIN_PARAGRAPH_WORDS:
+        return []
+
+    def can_spend(calls):
+        return (not isinstance(client, PacedGemini) or client.desk_limit is None
+                or client.calls + calls <= client.desk_limit)
+
+    def room_left():
+        return maximum - words_in(approved) - sum(len(p["text"].split()) for _, rows in pending for p in rows)
+
+    def target_words():
+        return min(round(base / 4.5), room_left())
+
     reserved_urls = {url for _, _, verdict in accepted for url in verdict["sources"]}
     earlier = [(desk, paragraph["text"]) for desk, paragraph, _ in accepted]
 
@@ -446,10 +506,13 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             text = paragraph["text"]
             existing = [("", desk, tokens(prior)) for desk, prior in earlier]
             existing.extend(("", section, tokens(p["text"])) for p, _ in approved)
-            if (words_in(approved) + len(text.split()) > maximum
-                    or check_paragraphs([text], history, existing)
-                    or cross_desk_repeat(text, section, earlier)
-                    or reserved_urls.intersection(verdict["sources"])):
+            reason = ("length" if words_in(approved) + len(text.split()) > maximum else
+                      "repeat" if check_paragraphs([text], history, existing)
+                      or cross_desk_repeat(text, section, earlier)
+                      or reserved_urls.intersection(verdict["sources"]) else "")
+            if reason:
+                report.setdefault("local_rejections", []).append(
+                    {"section": section, "sources": paragraph["sources"], "reason": reason})
                 continue
             approved.append((paragraph, verdict))
         if path:
@@ -471,7 +534,7 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
                 directory / (pending[0][0].stem + "-review.json"),
                 fingerprint_of(paragraphs), entry,
             )
-        except (ReviewUnavailable, ValueError) as exc:
+        except (ReviewUnavailable, ValueError, DeskBudgetReached) as exc:
             entry.update(status="failed", error=str(exc))
         else:
             offset = 0
@@ -479,7 +542,7 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
                 results = verdicts[offset:offset + len(rows)]
                 offset += len(rows)
                 add_approved(path, [(p, verdict) for p, (verdict, _, _) in zip(rows, results) if verdict],
-                             round(base * 1.08))
+                             maximum)
                 state = read_checkpoint(path)
                 missing_rows = [p for p, (_, reason, _) in zip(rows, results)
                                 if reason.startswith("Missing or ambiguous")]
@@ -507,15 +570,15 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             for path, reason in corrections:
                 state = read_checkpoint(path)
                 story = next(s for s in stories if s["sources"][0] == state["source_ids"][0])
-                if words_in(approved) >= minimum:
+                if words_in(approved) >= minimum or room_left() < MIN_PARAGRAPH_WORDS or not can_spend(2):
                     break
                 state["write_attempts"] = 2
                 checkpoint_json(path, state)
                 try:
                     rows = draft_story(client, models[min(1, len(models)-1)], section,
-                                       {**story, "correction": reason},
-                                       {i: sources[i] for i in story["sources"]}, round(base / 4.5), [])
-                except (ValueError, genai.errors.APIError, TransportError) as exc:
+                                       {**story, "correction": reason, "max_words": room_left()},
+                                       {i: sources[i] for i in story["sources"]}, target_words(), [])
+                except (ValueError, DeskBudgetReached, genai.errors.APIError, TransportError) as exc:
                     if isinstance(exc, (genai.errors.APIError, TransportError)):
                         retryable_gemini_error(exc)
                     report["attempts"].append({"section": section, "story": story["sources"][0],
@@ -527,11 +590,17 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             if pending:
                 flush_review(False)
 
+    entered_alternates = False
     for story in stories:
-        if not deep and story["alternate"] and pending:
-            flush_review()
-        if not deep and words_in(approved) >= minimum:
-            break
+        if not deep:
+            first_alternate = story["alternate"] and not entered_alternates
+            entered_alternates = entered_alternates or story["alternate"]
+            pending_words = sum(len(p["text"].split()) for _, rows in pending for p in rows)
+            if pending and (first_alternate or room_left() < MIN_PARAGRAPH_WORDS
+                            or words_in(approved) + pending_words >= minimum or not can_spend(2)):
+                flush_review()
+            if words_in(approved) >= minimum or room_left() < MIN_PARAGRAPH_WORDS:
+                break
         story_sources = {i: sources[i] for i in story["sources"]}
         if deep:
             approved = []
@@ -546,16 +615,22 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             state = {"fingerprint": fingerprint, "source_ids": story["sources"]}
         saved = state.get("approved", [])
         if saved:
-            add_approved(None, saved, round(base * 1.08))
+            add_approved(None, saved, maximum)
             report.setdefault("restored_stories", []).append(lead)
         if state.get("draft"):
             pending.append((path, state["draft"]))
         elif not deep and not saved and not state.get("rejected"):
+            # Do not spend the last reserved calls drafting text we cannot review.
+            if not can_spend(2):
+                report.setdefault("desk_budget_exhausted", []).append(section)
+                break
             for attempt, model in enumerate(models[:2], 1):
+                if not can_spend(2):
+                    break
                 try:
-                    paragraphs = draft_story(client, model, section, story, story_sources,
-                                             round(base / 4.5), [])
-                except (ValueError, genai.errors.APIError, TransportError) as exc:
+                    paragraphs = draft_story(client, model, section, {**story, "max_words": room_left()}, story_sources,
+                                             target_words(), [])
+                except (ValueError, DeskBudgetReached, genai.errors.APIError, TransportError) as exc:
                     report["attempts"].append({"section": section, "story": lead, "model": model,
                                                "status": "failed", "error": (f"API {getattr(exc, 'code', 'transport')}" if isinstance(exc, (genai.errors.APIError, TransportError)) else str(exc)[:250])})
                     if isinstance(exc, (genai.errors.APIError, TransportError)) and retryable_gemini_error(exc):
@@ -577,12 +652,12 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
                                                      for i in p["sources"]}) >= 2:
                 break
             # A pending draft was already written. An outage should leave it for recovery.
-            if read_checkpoint(path).get("draft"):
+            if read_checkpoint(path).get("draft") or room_left() < MIN_PARAGRAPH_WORDS or not can_spend(2):
                 break
             try:
-                paragraphs = draft_story(client, model, section, story, story_sources,
-                                         max(MIN_PARAGRAPH_WORDS, base - words_in(approved)), approved)
-            except (ValueError, genai.errors.APIError, TransportError) as exc:
+                paragraphs = draft_story(client, model, section, {**story, "max_words": room_left()}, story_sources,
+                                         min(room_left(), max(MIN_PARAGRAPH_WORDS, base - words_in(approved))), approved)
+            except (ValueError, DeskBudgetReached, genai.errors.APIError, TransportError) as exc:
                 report["attempts"].append({"section": section, "story": lead, "model": model,
                                            "status": "failed", "error": (f"API {getattr(exc, 'code', 'transport')}" if isinstance(exc, (genai.errors.APIError, TransportError)) else str(exc)[:250])})
                 if isinstance(exc, (genai.errors.APIError, TransportError)) and retryable_gemini_error(exc):
@@ -613,7 +688,7 @@ def main():
     try:
         sdk_client = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(timeout=90000))
-        client = PacedGemini(sdk_client.models, int(os.environ.get("BTH_MAX_MODEL_CALLS", "80")))
+        client = PacedGemini(sdk_client.models, int(os.environ.get("BTH_MAX_MODEL_CALLS", "55")))
         models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
         print("Starting research",flush=True)
         history = load_history(today)
@@ -657,9 +732,17 @@ def main():
         targets = list(SECTIONS.values())
         for index, (section, base) in enumerate(SECTIONS.items()):
             sources = {a["id"]: a for a in plan[section]}
-            minimum = section_minimum(base, body_words, targets[index+1:], False)
-            stories = draft_assigned_section(client, models, section, base, minimum, rundown[section],
-                                             sources, history, accepted, snapshot.parent, report, save)
+            target, minimum, maximum = episode_section_budget(base, body_words, targets[index+1:])
+            reserve = reserved_calls(client, targets[index+1:])
+            client.desk_limit = client.max_calls - reserve
+            report.setdefault("desk_budgets", {})[section] = {
+                "target": target, "preferred_minimum": minimum, "maximum": maximum,
+                "calls_at_start": client.calls, "reserved_for_later": reserve}
+            print(f"{section}: target {target}, preferred {minimum}, ceiling {maximum}, reserve {reserve} calls", flush=True)
+            stories = draft_assigned_section(client, models, section, target, minimum, rundown[section],
+                                             sources, history, accepted, snapshot.parent, report, save, maximum=maximum)
+            report["desk_budgets"][section]["calls_at_end"] = client.calls
+            client.desk_limit = None
             if not stories:
                 report.setdefault("missing_sections", []).append(section)
                 save()
@@ -684,7 +767,7 @@ def main():
         count = len(" ".join(narration).split())
         short = count < MIN_EPISODE_WORDS
         report.update(editorial_topics=accepted_topics, short_edition=short, word_count=count)
-        job={"story_register":register,"editorial_topics":accepted_topics,"date":today,"written":"\n\n".join(written),"narration":"\n\n".join(narration),"complete":True,"short_edition":short,"research_log":used,"failure_log":[a for a in report["attempts"] if a["status"]=="failed"],"technical_test":False}
+        job={"story_register":register,"editorial_topics":accepted_topics,"date":today,"written":"\n\n".join(written),"narration":"\n\n".join(narration),"complete":True,"short_edition":short,"research_log":used,"failure_log":[a for a in report["attempts"] if a.get("status")=="failed"],"technical_test":False}
         minimum, maximum = episode_word_bounds(job)
         if not minimum <= count <= maximum:
             raise RuntimeError(f"Episode word count {count} outside {minimum} to {maximum}")
