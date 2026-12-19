@@ -21,7 +21,7 @@ Baseline: successful run 9, commit 2e59a6439369a7f2039138d533430f099b3dbae3, bra
 - [ ] Verify evidence and validated section restoration.
 - [x] Persist validated briefing drafts before audio generation and skip MP3 downloads on skipped runs (`restore_history.py --text-only`).
 - [x] Harden rundown with normalization and checkpointed per-desk fallback (`research_briefing.py`).
-- [x] Add global Gemini call budget guard (`BTH_MAX_MODEL_CALLS`, default `55`) in `PacedGemini`.
+- [x] Add global Gemini call budget guard (`BTH_MAX_MODEL_CALLS`, default `70`) in `PacedGemini`.
 - [ ] Preserve partial audio through downstream failures.
 - [ ] Verify scheduled recovery, duplicate prevention, fresh-start behavior and permanent versus temporary API error handling.
 

@@ -66,7 +66,7 @@ jobs:
           FRESH_DRAFT: ${{ inputs.fresh_draft }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          BTH_MAX_MODEL_CALLS: '55'
+          BTH_MAX_MODEL_CALLS: '70'
         run: |
           python -m py_compile research_pipeline.py research_briefing.py presentation.py
           python presentation.py

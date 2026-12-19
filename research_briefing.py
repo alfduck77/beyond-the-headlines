@@ -705,7 +705,7 @@ def main():
     def save(): Path("research-diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
     client = None
     try:
-        raw_cap = os.environ.get("BTH_MAX_MODEL_CALLS", "55").strip()
+        raw_cap = os.environ.get("BTH_MAX_MODEL_CALLS", "70").strip()
         max_calls = int(raw_cap) if raw_cap else None
         if max_calls is not None and max_calls <= 0:
             max_calls = None
