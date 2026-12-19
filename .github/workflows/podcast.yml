@@ -11,6 +11,7 @@ on:
       timezone: 'America/Chicago'
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -18,6 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -51,6 +53,7 @@ jobs:
           print(f'Central date/time: {now.isoformat()}; existing dates: {sorted(history)}; skip={skip}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('skip='+str(skip).lower(), file=f)
+              print('day='+now.date().isoformat(), file=f)
           PY
       - name: Install audio dependencies
         if: steps.timing.outputs.skip != 'true'
@@ -87,6 +90,7 @@ jobs:
         if: steps.timing.outputs.skip != 'true'
         env:
           FRESH_DRAFT: ${{ inputs.fresh_draft }}
+          GH_TOKEN: ${{ github.token }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: |
@@ -105,6 +109,27 @@ jobs:
               exit 0
             fi
             rm -f briefing.json "$checkpoint"
+          fi
+          # Recover only artifacts of this production workflow on main, never branch tests.
+          if [[ "${FRESH_DRAFT:-}" != "true" ]]; then
+            if runs=$(gh run list --workflow podcast.yml --branch main --limit 20 --json databaseId --jq '.[].databaseId'); then
+              for run in $runs; do
+                rm -rf .recover-briefing
+                if gh run download "$run" --name "bth-validated-$today" --dir .recover-briefing >/dev/null 2>&1; then
+                  if [[ -f .recover-briefing/briefing.json ]]; then
+                    cp .recover-briefing/briefing.json briefing.json
+                    if python validate.py && python -c 'import json,sys; j=json.load(open("briefing.json")); assert j["date"]==sys.argv[1] and not j.get("technical_test")' "$today"; then
+                      echo "Recovered today's validated briefing from production run $run"
+                      if [[ -f .recover-briefing/research-diagnostics.json ]]; then
+                        cp .recover-briefing/research-diagnostics.json research-diagnostics.json
+                      fi
+                      exit 0
+                    fi
+                    rm -f briefing.json
+                  fi
+                fi
+              done
+            fi
           fi
           python research_briefing.py
       - name: Upload research diagnostics
@@ -135,6 +160,17 @@ jobs:
           if [[ -f research-diagnostics.json ]]; then
             cp research-diagnostics.json ".draft-cache/$today/validated-diagnostics.json"
           fi
+      - name: Preserve validated episode independently of audio
+        if: steps.timing.outputs.skip != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: bth-validated-${{ steps.timing.outputs.day }}
+          path: |
+            briefing.json
+            research-diagnostics.json
+          retention-days: 8
+          overwrite: true
+          if-no-files-found: error
       - name: Save research and validated briefing checkpoint
         if: always() && steps.timing.outputs.skip != 'true' && (steps.draft.outcome == 'success' || steps.draft.outcome == 'failure')
         continue-on-error: true
@@ -142,9 +178,47 @@ jobs:
         with:
           path: .draft-cache
           key: draft-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Generate and validate MP3
+      - name: Generate or recover validated MP3
         if: steps.timing.outputs.skip != 'true'
-        run: python generate_audio.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TODAY: ${{ steps.timing.outputs.day }}
+          FRESH_DRAFT: ${{ inputs.fresh_draft }}
+        run: |
+          hash=$(sha256sum briefing.json | cut -d ' ' -f 1)
+          mkdir -p .audio-checkpoint
+          if [[ "${FRESH_DRAFT:-}" != "true" ]]; then
+            if runs=$(gh run list --workflow podcast.yml --branch main --limit 20 --json databaseId --jq '.[].databaseId'); then
+              for run in $runs; do
+                rm -rf .recover-audio
+                if gh run download "$run" --name "bth-audio-$TODAY" --dir .recover-audio >/dev/null 2>&1 &&
+                   [[ -f .recover-audio/briefing.sha256 && "$(cat .recover-audio/briefing.sha256)" == "$hash" ]] &&
+                   [[ -s .recover-audio/episode.mp3 ]] &&
+                   ffmpeg -v error -xerror -i .recover-audio/episode.mp3 -f null -; then
+                  cp .recover-audio/episode.mp3 "site/episodes/$TODAY.mp3"
+                  echo "Recovered audio for this exact briefing from production run $run"
+                  break
+                fi
+              done
+            fi
+          fi
+          if [[ ! -s "site/episodes/$TODAY.mp3" ]]; then
+            python generate_audio.py
+          fi
+          cp "site/episodes/$TODAY.mp3" .audio-checkpoint/episode.mp3
+          printf '%s\n' "$hash" > .audio-checkpoint/briefing.sha256
+      - name: Preserve audio before RSS and deployment
+        if: steps.timing.outputs.skip != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: bth-audio-${{ steps.timing.outputs.day }}
+          path: |
+            .audio-checkpoint/episode.mp3
+            .audio-checkpoint/briefing.sha256
+          include-hidden-files: true
+          retention-days: 8
+          overwrite: true
+          if-no-files-found: error
       - name: Generate and validate RSS
         if: steps.timing.outputs.skip != 'true'
         env:
@@ -161,7 +235,7 @@ jobs:
           path: site/
   deploy:
     needs: build
-    if: needs.build.outputs.skip != 'true'
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
