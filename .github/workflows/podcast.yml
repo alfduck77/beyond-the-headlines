@@ -9,9 +9,6 @@ on:
   schedule:
     - cron: '15 14,15,16,17 * * *'
       timezone: 'America/Chicago'
-  push:
-    branches: [main]
-    paths: [briefing.json]
 permissions:
   contents: read
   pages: write
@@ -31,10 +28,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-      - name: Offline speech regression tests
-        run: python -m unittest -v test_speech_prep
-      - name: Restore previous published episodes
-        run: python restore_history.py
+      - name: Offline regression tests
+        run: |
+          python -m pip install -r requirements-research.txt
+          python -m unittest discover -v
+      - name: Restore previous episode history metadata
+        run: python restore_history.py --text-only
       - name: Determine whether to produce a new episode
         id: timing
         env:
@@ -53,30 +52,66 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('skip='+str(skip).lower(), file=f)
           PY
+      - name: Restore previous published episode audio
+        if: steps.timing.outputs.skip != 'true'
+        run: python restore_history.py
+      - name: Install audio dependencies
+        if: steps.timing.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
+          python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt
       - uses: actions/cache@v5
-        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        if: steps.timing.outputs.skip != 'true'
+        with:
+          path: ~/.cache/huggingface
+          key: kokoro-82m-v1
+      - name: Smoke test Kokoro audio
+        if: steps.timing.outputs.skip != 'true'
+        run: |
+          python - <<'PY'
+          import torch
+          from kokoro import KPipeline
+          assert torch.__version__.split('+')[0] == '2.15.0', torch.__version__
+          pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device="cpu")
+          if not any(result.audio is not None and result.audio.numel() > 0
+                     for result in pipeline("This is an audio compatibility test.", voice="am_liam")):
+              raise RuntimeError("Kokoro generated no test audio")
+          PY
+      - uses: actions/cache/restore@v5
+        if: steps.timing.outputs.skip != 'true'
         with:
           path: .draft-cache
           key: draft-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: draft-
       - name: Research and draft new episode
-        if: steps.timing.outputs.skip != 'true' && github.event_name != 'push'
+        id: draft
+        if: steps.timing.outputs.skip != 'true'
         env:
           FRESH_DRAFT: ${{ inputs.fresh_draft }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          BTH_MAX_MODEL_CALLS: '55'
         run: |
-          python -m pip install google-genai requests feedparser beautifulsoup4
           python -m py_compile research_pipeline.py research_briefing.py presentation.py
           python presentation.py
+          today=$(TZ=America/Chicago date +%F)
+          checkpoint=".draft-cache/$today/validated-briefing.json"
+          if [[ "${FRESH_DRAFT:-}" != "true" && -f "$checkpoint" ]]; then
+            cp "$checkpoint" briefing.json
+            if python validate.py; then
+              echo "Restored validated briefing for $today"
+              if [[ -f ".draft-cache/$today/validated-diagnostics.json" ]]; then
+                cp ".draft-cache/$today/validated-diagnostics.json" research-diagnostics.json
+              fi
+              exit 0
+            fi
+            rm -f briefing.json "$checkpoint"
+          fi
           python research_briefing.py
-      - uses: actions/cache/save@v5
-        if: failure() && github.event_name != 'push'
-        with:
-          path: .draft-cache
-          key: draft-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload research diagnostics
-        if: always() && github.event_name != 'push'
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: research-diagnostics
@@ -84,19 +119,32 @@ jobs:
           if-no-files-found: ignore
       - name: Validate briefing
         if: steps.timing.outputs.skip != 'true'
-        run: python validate.py
-      - name: Install audio dependencies
-        if: steps.timing.outputs.skip != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r requirements.txt
-      - uses: actions/cache@v5
-        if: steps.timing.outputs.skip != 'true'
+          python - <<'PYCODE'
+          import json
+          from datetime import datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          job = json.loads(Path("briefing.json").read_text(encoding="utf-8"))
+          today = datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+          if job.get("technical_test") or job.get("date") != today:
+              raise SystemExit("Production requires today's briefing and rejects technical tests.")
+          PYCODE
+          python validate.py
+          today=$(TZ=America/Chicago date +%F)
+          mkdir -p ".draft-cache/$today"
+          cp briefing.json ".draft-cache/$today/validated-briefing.json"
+          if [[ -f research-diagnostics.json ]]; then
+            cp research-diagnostics.json ".draft-cache/$today/validated-diagnostics.json"
+          fi
+      - name: Save research and validated briefing checkpoint
+        if: always() && steps.timing.outputs.skip != 'true' && (steps.draft.outcome == 'success' || steps.draft.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/cache/save@v5
         with:
-          path: ~/.cache/huggingface
-          key: kokoro-82m-v1
+          path: .draft-cache
+          key: draft-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Generate and validate MP3
         if: steps.timing.outputs.skip != 'true'
         run: python generate_audio.py
@@ -105,12 +153,15 @@ jobs:
         env:
           PODCAST_BASE_URL: https://alfduck77.github.io/beyond-the-headlines
         run: python update_feed.py
+      - name: Write job summary
+        if: always()
+        run: python write_step_summary.py
       - uses: actions/upload-artifact@v6
         if: steps.timing.outputs.skip != 'true'
         with:
           name: beyond-the-headlines-podcast
           path: site/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: steps.timing.outputs.skip != 'true'
         with:
           path: site/

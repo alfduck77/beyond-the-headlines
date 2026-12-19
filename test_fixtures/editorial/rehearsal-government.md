@@ -1,0 +1,5 @@
+## Government, Law & Public Policy
+
+Brooklyn District Attorney Eric Gonzalez announced that murder charges have been upgraded against a 17-year-old boy and a 13-year-old boy following the fatal beating of 42-year-old chef Liang Jie Cai on a New York City subway train. A 15-year-old girl has also been charged with assault in connection with the November 25 incident, which authorities confirmed resulted in the victim's death nine days after the initial altercation. [Source](https://www.bbc.co.uk/news/articles/cm36grdj5wd5o) [Source](https://www.bbc.co.uk/news/videos/cwy7r14edlv7o)
+
+The White House has confirmed plans to utilize 300 million dollars from a recent legal settlement with TikTok to fund the construction of an arch in Washington, D.C. Critics have publicly challenged the legality of this funding mechanism, arguing that the administration lacks the authority to redirect settlement funds intended for children's privacy violations toward such infrastructure projects. [Source](https://www.npr.org/2026/12/07/nx-s1-6067974/trump-wants-to-fund-his-arch-with-tiktok-settlement-money-critics-call-it-illegal)
