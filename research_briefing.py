@@ -145,18 +145,23 @@ def retryable_gemini_error(exc):
 
 
 class PacedGemini:
-    """Throttle all calls and retry an uncertain rate limit once on the same request."""
+    """Throttle all calls, cap total calls per run, and retry an uncertain rate limit once."""
 
-    def __init__(self, models):
+    def __init__(self, models, max_calls=None):
         self.models = models
         self.last_request = None
+        self.max_calls = max_calls
+        self.calls = 0
 
     def _request(self, **kwargs):
+        if self.max_calls is not None and self.calls >= self.max_calls:
+            raise GeminiBlocked(f"Request budget exhausted ({self.max_calls} calls); resume saved work")
         if self.last_request is not None:
             delay = self.last_request + 6 - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
         self.last_request = time.monotonic()
+        self.calls += 1
         return self.models.generate_content(**kwargs)
 
     def generate_content(self, **kwargs):
@@ -401,7 +406,7 @@ def fallback_desk_rundown(client, models, plan, coverage, cache_dir=None):
     return create_register(plan, rundown, all_labels, coverage)
 
 
-def research_rundown(client, models, plan, coverage, cache_dir=None):
+def research_rundown(client, models, plan, coverage, cache_dir=None, report=None):
     """Have Gemini assess the collected reporting and assign the whole episode, with per-desk fallback."""
     options = []
     for section, candidates in plan.items():
@@ -462,7 +467,10 @@ Return only JSON. Do not write the script.
                 normalized_picks = normalize_rundown_selection(plan, selection.get("assignments"))
                 normalized_events = normalize_event_labels(selection.get("events"))
                 assigned, rundown = episode_assignments(plan, normalized_picks)
-                return create_register(assigned, rundown, normalized_events, coverage)
+                result = create_register(assigned, rundown, normalized_events, coverage)
+                if report is not None:
+                    report["rundown_mode"] = "global"
+                return result
             except (ValueError, genai.errors.APIError, TransportError) as exc:
                 if isinstance(exc, (genai.errors.APIError, TransportError)):
                     retry = retryable_gemini_error(exc)
@@ -473,6 +481,8 @@ Return only JSON. Do not write the script.
                 else:
                     print("Episode research could not complete:", str(exc)[:250], flush=True)
     print("Global rundown failed; falling back to per-desk labeling", flush=True)
+    if report is not None:
+        report["rundown_mode"] = "per_desk_fallback"
     return fallback_desk_rundown(client, models, plan, coverage, cache_dir=cache_dir)
 
 
@@ -693,10 +703,16 @@ def main():
     report={"date":today,"attempts":[]}
     Path(".draft-cache").mkdir(exist_ok=True)
     def save(): Path("research-diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
+    client = None
     try:
+        raw_cap = os.environ.get("BTH_MAX_MODEL_CALLS", "55").strip()
+        max_calls = int(raw_cap) if raw_cap else None
+        if max_calls is not None and max_calls <= 0:
+            max_calls = None
         sdk_client = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(timeout=90000))
-        client = PacedGemini(sdk_client.models)
+        client = PacedGemini(sdk_client.models, max_calls=max_calls)
+        report["model_call_limit"] = max_calls
         models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
         print("Starting research",flush=True)
         history = load_history(today)
@@ -712,6 +728,14 @@ def main():
             articles,feeds=collect(history.sources)
             snapshot.parent.mkdir(parents=True,exist_ok=True)
             snapshot.write_text(json.dumps({"articles":articles,"feeds":feeds},ensure_ascii=False))
+        from collections import Counter
+        from urllib.parse import urlsplit
+        ext_errors = Counter(
+            (urlsplit(a.get("url", "")).hostname or "unknown").removeprefix("www.")
+            for a in articles if a.get("extraction") == "error"
+        )
+        if ext_errors:
+            report["extraction_errors"] = dict(ext_errors)
         for category in SECTIONS:
             subset=[a for a in articles if a["category"]==category]
             print(category,len(subset),"sources;",sum(bool(a.get("body")) for a in subset),"article extracts",flush=True)
@@ -723,9 +747,13 @@ def main():
         lineup = read_checkpoint(lineup_path)
         if lineup.get("fingerprint") == lineup_key:
             plan, rundown = lineup["plan"], lineup["rundown"]
+            report["rundown_mode"] = "restored"
             print("Restored the same day's story lineup", flush=True)
         else:
-            plan, rundown = research_rundown(client, models, plan_sources(articles, history), coverage, cache_dir=snapshot.parent)
+            plan, rundown = research_rundown(
+                client, models, plan_sources(articles, history), coverage,
+                cache_dir=snapshot.parent, report=report,
+            )
             checkpoint_json(lineup_path, {"fingerprint": lineup_key, "plan": plan, "rundown": rundown})
         report["rundown"] = rundown
         article_by_id = {a["id"]: a for rows in plan.values() for a in rows}
@@ -781,5 +809,8 @@ def main():
     except GeminiBlocked as exc:
         report["provider_blocked"] = str(exc)
         raise
-    finally: save()
+    finally:
+        if client is not None:
+            report["model_calls"] = client.calls
+        save()
 if __name__=="__main__": main()
