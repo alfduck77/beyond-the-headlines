@@ -8,3 +8,10 @@ After merging and confirming the workflow appears on main:
 - Schedule: America/Chicago, at 2:30, 3:30, 4:30, 5:30, 6:30 and 7:50 PM daily; adapt UI custom schedule if needed. An hourly check also works because workflow guards prevent out-of-window recovery (but repeated late checks would fail). HTTP 204 means accepted, not published. Verify the watchdog run and the live feed after recovery.
 - Test run; check Actions logs. Only main verifies/dispatches; branch push tests never publish.
 - Existing production schedule is retained as a backup. Do not authorize a paid fallback.
+
+## Optional failure alerts
+
+Add a repository Actions secret named `BTH_ALERT_WEBHOOK_URL` to receive alerts when the final 7:45 PM Central watchdog check fails or the 3/day recovery cap is reached (no-op if unset):
+- **ntfy.sh:** `https://ntfy.sh/your-private-topic` (plain-text POST with `Priority: high`).
+- **Discord:** Discord channel webhook URL (JSON `content`).
+- **Slack:** Slack incoming webhook URL (JSON `text`).

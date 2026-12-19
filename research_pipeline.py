@@ -50,6 +50,8 @@ FEEDS = {
         "https://www.sciencedaily.com/rss/matter_energy.xml",
         "https://spectrum.ieee.org/feeds/feed.rss",
         "https://www.carbonbrief.org/feed/",
+        "https://www.energy.gov/rss/listings.xml",
+        "https://www.canarymedia.com/feed",
         "https://www.sciencealert.com/feed",
         "https://www.sciencenews.org/feed",
         "https://news.mit.edu/rss/feed",
@@ -74,8 +76,8 @@ FALLBACK = {k:k.replace(" ","+") for k in FEEDS}
 HEADERS = {"User-Agent":"Mozilla/5.0 (compatible; BeyondTheHeadlines/2.0)"}
 ALLOWED_DOMAINS = (
     "abcnews.com", "abcnews.go.com", "aljazeera.com", "arstechnica.com", "bbc.co.uk", "bbc.com", "bbci.co.uk",
-    "carbonbrief.org", "cbsnews.com", "cdc.gov", "courthousenews.com", "csmonitor.com",
-    "dw.com", "e360.yale.edu", "eia.gov", "grist.org", "icij.org", "independent.co.uk",
+    "canarymedia.com", "carbonbrief.org", "cbsnews.com", "cdc.gov", "courthousenews.com", "csmonitor.com",
+    "dw.com", "e360.yale.edu", "eia.gov", "energy.gov", "grist.org", "icij.org", "independent.co.uk",
     "insideclimatenews.org", "justice.gov", "kffhealthnews.org", "medpagetoday.com",
     "mongabay.com", "nasa.gov", "nautil.us", "news.google.com", "news.mit.edu", "npr.org",
     "propublica.org", "quantamagazine.org", "rollcall.com", "sciencealert.com",
