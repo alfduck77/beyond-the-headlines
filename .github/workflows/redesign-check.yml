@@ -4,6 +4,7 @@ on:
     branches: ['redesign/bth-reliable']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: bth-redesign-test
   cancel-in-progress: false
@@ -21,7 +22,7 @@ jobs:
       - run: python -m unittest discover -v
   live:
     needs: offline
-    if: github.ref == 'refs/heads/redesign/bth-reliable' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'BTH-REDESIGN-LIVE:')
+    if: github.ref == 'refs/heads/redesign/bth-reliable' && github.run_attempt == 1 && (startsWith(github.event.head_commit.message, 'BTH-REDESIGN-LIVE:') || startsWith(github.event.head_commit.message, 'BTH-REDESIGN-DEEP:'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -35,16 +36,41 @@ jobs:
         id: day
         run: echo "day=$(TZ=America/Chicago date +%F)" >> "$GITHUB_OUTPUT"
       - name: Restore same-day isolated draft checkpoint
+        if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-LIVE:')
         uses: actions/cache/restore@v5
         with:
           path: .draft-cache
           key: bth-redesign-draft-${{ steps.day.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: bth-redesign-draft-${{ steps.day.outputs.day }}-
+      - name: Restore exact successful test checkpoint for targeted repair
+        if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-DEEP:')
+        uses: actions/cache/restore@v5
+        with:
+          path: .draft-cache
+          key: bth-redesign-draft-2026-12-18-50420040747-1
+          fail-on-cache-miss: true
+      - name: Download immutable prior validated test script
+        if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-DEEP:')
+        uses: actions/download-artifact@v5
+        with:
+          name: bth-redesign-validated-script
+          path: repair-input
+          github-token: ${{ github.token }}
+          run-id: 50420040747
       - name: Single nonpublishing live script test
+        if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-LIVE:')
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           BTH_MAX_MODEL_CALLS: '55'
+        run: python research_briefing.py
+      - name: Targeted Deep Dive repair (18 additional model calls maximum)
+        if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-DEEP:')
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          BTH_MAX_MODEL_CALLS: '18'
+          BTH_DEEP_REPAIR_INPUT: repair-input/briefing.json
         run: python research_briefing.py
       - name: Verify complete script
         run: |
