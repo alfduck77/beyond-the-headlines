@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -33,7 +34,7 @@ if not isinstance(history,dict) or len(history)>8:
 for key, entry in history.items():
     if date.fromisoformat(key).isoformat()!=key:
         raise ValueError("Invalid retained episode date")
-    for ext in ("mp3","md"):
+    for ext in (("md",) if "--text-only" in sys.argv else ("mp3","md")):
         content=get(base+"/episodes/"+quote(key)+"."+ext)
         if ext=="mp3" and len(content)!=entry["length"]:
             raise ValueError("Retained episode length mismatch")
