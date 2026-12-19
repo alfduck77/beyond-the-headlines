@@ -64,12 +64,12 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           BTH_MAX_MODEL_CALLS: '55'
         run: python research_briefing.py
-      - name: Targeted Deep Dive repair (18 additional model calls maximum)
+      - name: Targeted Deep Dive repair (17 additional model calls maximum)
         if: startsWith(github.event.head_commit.message, 'BTH-REDESIGN-DEEP:')
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          BTH_MAX_MODEL_CALLS: '18'
+          BTH_MAX_MODEL_CALLS: '17'
           BTH_DEEP_REPAIR_INPUT: repair-input/briefing.json
         run: python research_briefing.py
       - name: Verify complete script
