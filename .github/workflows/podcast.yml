@@ -17,9 +17,9 @@ concurrency:
   group: podcast-pages
   cancel-in-progress: false
 jobs:
-  build:
+  research:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     outputs:
       skip: ${{ steps.timing.outputs.skip }}
     steps:
@@ -28,6 +28,7 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+          cache-dependency-path: requirements-research.txt
       - name: Offline regression tests
         run: |
           python -m pip install -r requirements-research.txt
@@ -51,33 +52,6 @@ jobs:
           print(f'Central date/time: {now.isoformat()}; existing dates: {sorted(history)}; skip={skip}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               print('skip='+str(skip).lower(), file=f)
-          PY
-      - name: Restore previous published episode audio
-        if: steps.timing.outputs.skip != 'true'
-        run: python restore_history.py
-      - name: Install audio dependencies
-        if: steps.timing.outputs.skip != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
-          python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r requirements.txt
-      - uses: actions/cache@v5
-        if: steps.timing.outputs.skip != 'true'
-        with:
-          path: ~/.cache/huggingface
-          key: kokoro-82m-v1
-      - name: Smoke test Kokoro audio
-        if: steps.timing.outputs.skip != 'true'
-        run: |
-          python - <<'PY'
-          import torch
-          from kokoro import KPipeline
-          assert torch.__version__.split('+')[0] == '2.15.0', torch.__version__
-          pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device="cpu")
-          if not any(result.audio is not None and result.audio.numel() > 0
-                     for result in pipeline("This is an audio compatibility test.", voice="am_liam")):
-              raise RuntimeError("Kokoro generated no test audio")
           PY
       - uses: actions/cache/restore@v5
         if: steps.timing.outputs.skip != 'true'
@@ -145,29 +119,94 @@ jobs:
         with:
           path: .draft-cache
           key: draft-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload validated briefing for audio job
+        if: steps.timing.outputs.skip != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: validated-briefing
+          path: |
+            briefing.json
+            research-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 8
+      - name: Write research summary
+        if: always()
+        run: python write_step_summary.py
+
+  audio:
+    needs: research
+    if: needs.research.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AUDIO_VENV: /home/runner/.cache/bth-audio-venv
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Cache Kokoro Python environment
+        id: venv-cache
+        uses: actions/cache@v5
+        with:
+          path: /home/runner/.cache/bth-audio-venv
+          key: bth-audio-venv-py311-${{ hashFiles('requirements.txt') }}
+      - name: Install system audio packages and Python venv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
+          if [ ! -x "$AUDIO_VENV/bin/python" ] || ! "$AUDIO_VENV/bin/python" -c "import torch, kokoro, soundfile; assert torch.__version__.split('+')[0] == '2.15.0'" 2>/dev/null; then
+            echo "Building Kokoro virtual environment..."
+            rm -rf "$AUDIO_VENV"
+            python -m venv "$AUDIO_VENV"
+            "$AUDIO_VENV/bin/pip" install --upgrade pip
+            "$AUDIO_VENV/bin/pip" install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+            "$AUDIO_VENV/bin/pip" install -r requirements.txt
+          else
+            echo "Reusing cached Kokoro virtual environment."
+          fi
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: kokoro-82m-v1
+      - name: Smoke test Kokoro audio
+        run: |
+          "$AUDIO_VENV/bin/python" - <<'PY'
+          import torch
+          from kokoro import KPipeline
+          assert torch.__version__.split('+')[0] == '2.15.0', torch.__version__
+          pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device="cpu")
+          if not any(result.audio is not None and result.audio.numel() > 0
+                     for result in pipeline("This is an audio compatibility test.", voice="am_liam")):
+              raise RuntimeError("Kokoro generated no test audio")
+          PY
+      - name: Download validated briefing
+        uses: actions/download-artifact@v8
+        with:
+          name: validated-briefing
+          path: .
+      - name: Restore previous published episodes
+        run: python restore_history.py
       - name: Generate and validate MP3
-        if: steps.timing.outputs.skip != 'true'
-        run: python generate_audio.py
+        run: "$AUDIO_VENV/bin/python" generate_audio.py
       - name: Generate and validate RSS
-        if: steps.timing.outputs.skip != 'true'
         env:
           PODCAST_BASE_URL: https://alfduck77.github.io/beyond-the-headlines
         run: python update_feed.py
-      - name: Write job summary
+      - name: Write episode summary
         if: always()
         run: python write_step_summary.py
       - uses: actions/upload-artifact@v6
-        if: steps.timing.outputs.skip != 'true'
         with:
           name: beyond-the-headlines-podcast
           path: site/
       - uses: actions/upload-pages-artifact@v5
-        if: steps.timing.outputs.skip != 'true'
         with:
           path: site/
+
   deploy:
-    needs: build
-    if: needs.build.outputs.skip != 'true'
+    needs: [research, audio]
+    if: needs.research.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
