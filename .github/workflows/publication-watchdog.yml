@@ -59,8 +59,6 @@ jobs:
           if (( active > 0 )); then say "Production active or queued; no duplicate."; exit 0; fi
           attempts="$(jq --arg today "$today" '[.[] | select(.created_at >= $today and .event == "workflow_dispatch")] | length' "$RUNNER_TEMP/bth-list.json")"
           limit=3
-          # One additional dispatch on the Dec 18 audio-fix push only.
-          if [[ "$day" == "2026-12-18" && "$GITHUB_EVENT_NAME" == "push" ]]; then limit=4; fi
           if (( attempts >= limit )); then say "Recovery cap reached; no further dispatch."; exit 1; fi
           status=0
           python publication_health.py --date "$day" --attempts 1 || status=$?

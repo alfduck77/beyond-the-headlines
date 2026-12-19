@@ -148,3 +148,130 @@ class StoryRecoveryTests(unittest.TestCase):
             writer.assert_not_called()
             self.assertEqual(report["restored_stories"], ["S001"])
             self.assertEqual([p["sources"] for p, _ in result], [["S001"], ["S002"]])
+
+    def _sample_plan(self):
+        from presentation import SECTIONS
+        plan = {}
+        idx = 1
+        for section in SECTIONS:
+            count = 2 if section == SECTIONS[-1] else 4
+            plan[section] = []
+            for n in range(1, count + 1):
+                plan[section].append({
+                    "id": f"S{idx:03}",
+                    "title": f"{section} headline {n}",
+                    "url": f"https://example.org/{idx}",
+                    "publisher": f"pub{n}.org",
+                    "published": "2026-12-18",
+                    "category": section,
+                    "story_cluster": idx,
+                    "deep_topic": n if section == SECTIONS[-1] else 0,
+                    "eligible_sections": [section],
+                    "summary": f"Summary for {section} story {n}.",
+                })
+                idx += 1
+        return plan
+
+    def _labels_for_plan(self, plan):
+        from presentation import SECTIONS
+        labels = []
+        for section, rows in plan.items():
+            for row in rows:
+                sid = row["id"]
+                labels.append({
+                    "lead": sid,
+                    "blurb": f"Concise summary for {sid}",
+                    "event": f"Subject {sid}|reports update|detail {sid}",
+                    "same_event_as": "",
+                    "angles": ["First angle", "Second angle", "Third angle"] if section == SECTIONS[-1] else [],
+                })
+        return labels
+
+    def test_rundown_normalizes_misassigned_duplicate_and_overlong_blurb(self):
+        pipeline = load_pipeline()
+        from presentation import SECTIONS
+        from editorial import episode_assignments
+        plan = self._sample_plan()
+        world, gov = SECTIONS[0], SECTIONS[1]
+        world_lead = plan[world][0]["id"]
+        gov_lead = plan[gov][0]["id"]
+        # Mirror Dec 17-18 slips: wrong eligible section, duplicate lead, short desk.
+        bad_picks = [
+            {"lead": world_lead, "section": gov},
+            {"lead": gov_lead, "section": gov},
+            {"lead": gov_lead, "section": gov},
+            {"lead": "S999", "section": world},
+        ]
+        cleaned = pipeline.normalize_rundown_selection(plan, bad_picks)
+        _, rundown = episode_assignments(plan, cleaned)
+        self.assertEqual(len(rundown[world]), 4)
+        self.assertEqual(len(rundown[gov]), 4)
+        self.assertEqual(len(rundown[SECTIONS[-1]]), 2)
+
+        raw_labels = self._labels_for_plan(plan)
+        raw_labels[0]["blurb"] = " ".join(["word"] * 28)
+        raw_labels[0]["angles"] = []
+        raw_labels.append(dict(raw_labels[0]))
+        normalized = pipeline.normalize_event_labels(raw_labels)
+        self.assertEqual(len(normalized), len(raw_labels) - 1)
+        self.assertEqual(len(normalized[0]["blurb"].split()), 22)
+
+    def test_research_rundown_falls_back_to_checkpointed_per_desk_labeling(self):
+        pipeline = load_pipeline()
+        from presentation import SECTIONS
+        plan = self._sample_plan()
+        labels_by_lead = {row["lead"]: row for row in self._labels_for_plan(plan)}
+        calls = []
+
+        class ProviderError(Exception):
+            def __init__(self, code):
+                self.code = code
+
+        def fake_generate(model, contents, config):
+            calls.append(model)
+            if "Return assignments in priority order" in contents:
+                # Simulate Dec 16-18 global failures: invalid JSON then 503/504.
+                if model == "m1":
+                    return SimpleNamespace(text='{"assignments": [unterminated')
+                raise ProviderError(503)
+            # Per-desk fallback returns only that desk's options.
+            payload = json.loads(contents.split("Return only JSON. Do not write the script.\n", 1)[1])
+            events = [labels_by_lead[opt["lead"]] for opt in payload["options"]]
+            return SimpleNamespace(text=json.dumps({"events": events}))
+
+        client = SimpleNamespace(generate_content=fake_generate)
+        fake_types = SimpleNamespace(GenerateContentConfig=lambda **kwargs: kwargs)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(pipeline.genai.errors, "APIError", ProviderError), \
+                patch.object(pipeline, "types", fake_types), \
+                patch.object(pipeline.time, "sleep"):
+            cache_dir = Path(tmp)
+            assigned, rundown = pipeline.research_rundown(client, ["m1", "m2"], plan, [], cache_dir=cache_dir)
+            self.assertEqual(sum(len(rows) for rows in rundown.values()), 18)
+            self.assertEqual(len(rundown[SECTIONS[-1]]), 2)
+            saved_files = sorted(p.name for p in cache_dir.glob("desk-labels-*.json"))
+            self.assertEqual(len(saved_files), 5)
+
+            # Second call to fallback_desk_rundown should reuse all 5 desk checkpoints with 0 API calls.
+            calls.clear()
+            assigned2, rundown2 = pipeline.fallback_desk_rundown(client, ["m1", "m2"], plan, [], cache_dir=cache_dir)
+            self.assertEqual(calls, [])
+            self.assertEqual(rundown2, rundown)
+            self.assertEqual(len(assigned2[SECTIONS[0]]), 4)
+
+    def test_research_rundown_propagates_permanent_gemini_blocked(self):
+        pipeline = load_pipeline()
+        plan = self._sample_plan()
+
+        class ProviderError(Exception):
+            code = 401
+            details = "API_KEY_INVALID"
+
+        client = SimpleNamespace(generate_content=Mock(side_effect=ProviderError()))
+        fake_types = SimpleNamespace(GenerateContentConfig=lambda **kwargs: kwargs)
+        with patch.object(pipeline.genai.errors, "APIError", ProviderError), \
+                patch.object(pipeline, "types", fake_types):
+            with self.assertRaises(pipeline.GeminiBlocked):
+                pipeline.research_rundown(client, ["m1", "m2"], plan, [])
+        self.assertEqual(client.generate_content.call_count, 1)
+

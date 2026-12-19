@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y espeak-ng ffmpeg libsndfile1
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements.txt
       - name: Render short native-speed sample without publishing
         run: python speech_sample.py

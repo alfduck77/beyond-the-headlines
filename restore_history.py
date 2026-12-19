@@ -1,10 +1,14 @@
+import argparse
 import json
-import os
 import urllib.request
 import urllib.error
 from pathlib import Path
 from datetime import date
 from urllib.parse import quote
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--text-only", action="store_true", help="Download only history.json and episode markdown")
+args = parser.parse_args()
 
 base = "https://alfduck77.github.io/beyond-the-headlines"
 site = Path("site")
@@ -30,13 +34,15 @@ except urllib.error.HTTPError as e:
         raise RuntimeError("History missing for existing podcast feed")
 if not isinstance(history,dict) or len(history)>8:
     raise ValueError("Unexpected published history")
+exts = ("md",) if args.text_only else ("mp3", "md")
 for key, entry in history.items():
     if date.fromisoformat(key).isoformat()!=key:
         raise ValueError("Invalid retained episode date")
-    for ext in ("mp3","md"):
+    for ext in exts:
         content=get(base+"/episodes/"+quote(key)+"."+ext)
         if ext=="mp3" and len(content)!=entry["length"]:
             raise ValueError("Retained episode length mismatch")
         (site/"episodes"/f"{key}.{ext}").write_bytes(content)
 (site/"history.json").write_text(json.dumps(history),encoding="utf-8")
-print(f"Restored {len(history)} prior episodes")
+mode = "text metadata" if args.text_only else "full audio and text"
+print(f"Restored {len(history)} prior episodes ({mode})")
