@@ -1,12 +1,14 @@
+# PAUSED 2026-12-18 (Central): review on December 29; do not resume without Steven's approval.
+# Scheduled and push triggers are commented out; all dispatch jobs are skipped while paused.
 name: BTH Publication Watchdog
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '45 14,15,16,17,18,19 * * *'
-      timezone: 'America/Chicago'
-  push:
-    branches: [main, 'fix/publication-watchdog']
-    paths: ['publication_health.py', 'test_publication_health.py', '.github/workflows/publication-watchdog.yml', '.github/workflows/podcast.yml']
+#   schedule:
+#     - cron: '45 14,15,16,17,18,19 * * *'
+#       timezone: 'America/Chicago'
+#   push:
+#     branches: [main, 'fix/publication-watchdog']
+#     paths: ['publication_health.py', 'test_publication_health.py', '.github/workflows/publication-watchdog.yml', '.github/workflows/podcast.yml']
 permissions:
   contents: read
   actions: write
@@ -15,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   test:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -26,7 +29,8 @@ jobs:
       - run: python -m unittest -v test_publication_health
   verify:
     needs: test
-    if: github.ref == 'refs/heads/main'
+    # Original condition: github.ref == 'refs/heads/main'
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
