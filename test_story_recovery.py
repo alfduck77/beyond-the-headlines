@@ -275,3 +275,50 @@ class StoryRecoveryTests(unittest.TestCase):
                 pipeline.research_rundown(client, ["m1", "m2"], plan, [])
         self.assertEqual(client.generate_content.call_count, 1)
 
+    def test_request_budget_exhaustion_blocks_further_calls(self):
+        pipeline = load_pipeline()
+        models = Mock()
+        models.generate_content.side_effect = ["ok1", "ok2"]
+        with patch.object(pipeline.time, "sleep"):
+            paced = pipeline.PacedGemini(models, max_calls=2)
+            self.assertEqual(paced.generate_content(contents="one"), "ok1")
+            self.assertEqual(paced.generate_content(contents="two"), "ok2")
+            with self.assertRaisesRegex(pipeline.GeminiBlocked, "budget exhausted"):
+                paced.generate_content(contents="three")
+        self.assertEqual(paced.calls, 2)
+        self.assertEqual(models.generate_content.call_count, 2)
+
+    def test_write_step_summary_formats_diagnostics_and_audio(self):
+        from write_step_summary import build_summary
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diag = root / "diag.json"
+            audio = root / "audio.json"
+            briefing = root / "briefing.json"
+            diag.write_text(json.dumps({
+                "date": "2026-12-19",
+                "validated": True,
+                "model_calls": 34,
+                "model_call_limit": 55,
+                "rundown_mode": "per_desk_fallback",
+                "word_count": 2610,
+                "short_edition": False,
+                "overview": "accepted",
+                "approved_sections": {"World Affairs & Geopolitics": 510},
+                "research": {"feeds": [{"status": "ok", "url": "https://a.example/rss"},
+                                       {"status": "error", "url": "https://b.example/rss", "error": "403"}]},
+                "extraction_errors": {"sciencenews.org": 2},
+            }))
+            audio.write_text(json.dumps({
+                "chunks": 52, "duration_seconds": 910.4, "size_bytes": 10924000, "render_seconds": 360.2,
+            }))
+            briefing.write_text(json.dumps({
+                "research_log": [{"section": "Today's Deep Dive", "result": "Deep Dive Title"}],
+            }))
+            text = build_summary(diag, audio, briefing)
+            self.assertIn("34/55", text)
+            self.assertIn("per_desk_fallback", text)
+            self.assertIn("sciencenews.org", text)
+            self.assertIn("Deep Dive Title", text)
+            self.assertIn("910.4s", text)
+

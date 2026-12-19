@@ -30,7 +30,7 @@ jobs:
           cache: pip
       - name: Offline regression tests
         run: |
-          python -m pip install beautifulsoup4 google-genai
+          python -m pip install -r requirements-research.txt
           python -m unittest discover -v
       - name: Restore previous episode history metadata
         run: python restore_history.py --text-only
@@ -92,8 +92,8 @@ jobs:
           FRESH_DRAFT: ${{ inputs.fresh_draft }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          BTH_MAX_MODEL_CALLS: '55'
         run: |
-          python -m pip install google-genai requests feedparser beautifulsoup4
           python -m py_compile research_pipeline.py research_briefing.py presentation.py
           python presentation.py
           today=$(TZ=America/Chicago date +%F)
@@ -153,12 +153,15 @@ jobs:
         env:
           PODCAST_BASE_URL: https://alfduck77.github.io/beyond-the-headlines
         run: python update_feed.py
+      - name: Write job summary
+        if: always()
+        run: python write_step_summary.py
       - uses: actions/upload-artifact@v6
         if: steps.timing.outputs.skip != 'true'
         with:
           name: beyond-the-headlines-podcast
           path: site/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: steps.timing.outputs.skip != 'true'
         with:
           path: site/
