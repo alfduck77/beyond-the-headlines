@@ -188,7 +188,7 @@ jobs:
       - name: Restore previous published episodes
         run: python restore_history.py
       - name: Generate and validate MP3
-        run: "$AUDIO_VENV/bin/python" generate_audio.py
+        run: '"$AUDIO_VENV/bin/python" generate_audio.py'
       - name: Generate and validate RSS
         env:
           PODCAST_BASE_URL: https://alfduck77.github.io/beyond-the-headlines
