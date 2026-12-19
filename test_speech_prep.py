@@ -2,6 +2,12 @@ import unittest
 from speech_prep import prepare_speech
 
 class SpeechReleaseTests(unittest.TestCase):
+    def test_ai_uses_both_letter_names_in_narration(self):
+        self.assertEqual(
+            prepare_speech("An AI tool, AI's uses, OpenAI, and a daily update.", overrides={}),
+            "An [AI](/ˌA ˈI/) tool, [AI](/ˌA ˈI/)'s uses, OpenAI, and a daily update.",
+        )
+
     def test_speech_units(self):
         self.assertEqual(prepare_speech("32°F, 15 mph, 2.35 ERA, 52%, $2.4B, a 9-3 record.",{}),
                          "32 degrees Fahrenheit, 15 miles per hour, 2.35 E R A, 52 percent, 2.4 billion dollars, a record of 9 wins and 3 losses.")
