@@ -31,6 +31,15 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install beautifulsoup4 google-genai requests feedparser
       - run: python restore_history.py --text-only
+      - name: Determine Central date for checkpoint recovery
+        id: day
+        run: echo "day=$(TZ=America/Chicago date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Restore same-day isolated draft checkpoint
+        uses: actions/cache/restore@v5
+        with:
+          path: .draft-cache
+          key: bth-redesign-draft-${{ steps.day.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bth-redesign-draft-${{ steps.day.outputs.day }}-
       - name: Single nonpublishing live script test
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -58,6 +67,13 @@ jobs:
             spoken-script.txt
           if-no-files-found: error
           retention-days: 8
+      - name: Preserve partial research and reviewed drafts for same-day recovery
+        if: always() && steps.day.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: .draft-cache
+          key: bth-redesign-draft-${{ steps.day.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save test diagnostics
         if: always()
         uses: actions/upload-artifact@v6
