@@ -50,7 +50,6 @@ FEEDS = {
         "https://www.sciencedaily.com/rss/matter_energy.xml",
         "https://spectrum.ieee.org/feeds/feed.rss",
         "https://www.carbonbrief.org/feed/",
-        "https://www.eia.gov/rss/todayinenergy.xml",
         "https://www.sciencealert.com/feed",
         "https://www.sciencenews.org/feed",
         "https://news.mit.edu/rss/feed",

@@ -1,2 +1,5 @@
+# torch>=2.16.0 removed torch.jit.script, which curated_transformers requires via kokoro/misaki/spacy.
+torch==2.15.0
 kokoro==0.9.4
 soundfile
+
