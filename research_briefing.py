@@ -938,12 +938,14 @@ def repair_saved_deep(input_path):
     accepted=[(desk,{"text":text,"sources":[]},v) for (desk,text,_),v in zip(rows,original["editorial_topics"]) if desk!=DEEP]
     prefix=original["narration"].split("\n\n"+DEEP+"\n\n",1)[0]
     written_prefix=original["written"].split("\n\n## "+DEEP+"\n\n",1)[0]
-    client=PacedGemini(genai.Client(api_key=os.environ["GEMINI_API_KEY"],
-        http_options=types.HttpOptions(timeout=90000)).models,18)
+    # Keep the owning SDK client alive; its finalizer otherwise closes the model transport.
+    sdk_client=genai.Client(api_key=os.environ["GEMINI_API_KEY"],
+        http_options=types.HttpOptions(timeout=90000))
+    client=PacedGemini(sdk_client.models,min(18,int(os.environ.get("BTH_MAX_MODEL_CALLS","18"))))
     models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
     try:
         # Only a targeted test can use this entry point; cap additional requests at 18.
-        client.desk_limit=18
+        client.desk_limit=client.max_calls
         prior_words=sum(len(p["text"].split()) for _,p,_ in accepted)
         target,minimum,maximum=episode_section_budget(750,prior_words,[])
         repaired,selected=draft_qualified_deep(client,models,candidates,sources,history,accepted,
