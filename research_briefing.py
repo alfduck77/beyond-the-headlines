@@ -11,7 +11,7 @@ from editorial import (
 )
 from research_pipeline import collect, manifest
 from numeric_evidence import normalized_numbers
-from event_register import create_register
+from event_register import create_register, event_parts
 from presentation import valid_overview
 from google import genai
 from google.genai import types
@@ -91,13 +91,21 @@ even if a new source, angle, or section emphasizes different details.
             },
         ),
     )
-    verdicts = json.loads(response.text or "{}").get("verdicts")
-    if not isinstance(verdicts, list) or len(verdicts) != len(paragraphs):
+    payload = json.loads(response.text or "{}")
+    verdicts = payload.get("verdicts") if isinstance(payload, dict) else None
+    if not isinstance(verdicts, list):
         raise ValueError("Incomplete editorial review")
+    by_index = {}
+    for verdict in verdicts:
+        if isinstance(verdict, dict) and type(verdict.get("paragraph")) is int:
+            index = verdict["paragraph"]
+            by_index[index] = verdict if index not in by_index else None
     results = []
-    for index, (paragraph, verdict) in enumerate(zip(paragraphs, verdicts), 1):
-        if not isinstance(verdict, dict) or verdict.get("paragraph") != index:
-            raise ValueError("Misordered editorial review")
+    for index, paragraph in enumerate(paragraphs, 1):
+        verdict = by_index.get(index)
+        if verdict is None:
+            results.append((None, "Missing or ambiguous editorial verdict", False))
+            continue
         try:
             assignment = paragraph.get("assignment")
             if assignment and verdict.get("on_assignment") is not True:
@@ -147,11 +155,16 @@ def retryable_gemini_error(exc):
 class PacedGemini:
     """Throttle all calls and retry an uncertain rate limit once on the same request."""
 
-    def __init__(self, models):
+    def __init__(self, models, max_calls=80):
         self.models = models
+        self.max_calls = max_calls
+        self.calls = 0
         self.last_request = None
 
     def _request(self, **kwargs):
+        if self.calls >= self.max_calls:
+            raise GeminiBlocked(f"Request budget exhausted ({self.max_calls} calls); resume saved work")
+        self.calls += 1
         if self.last_request is not None:
             delay = self.last_request + 6 - time.monotonic()
             if delay > 0:
@@ -202,75 +215,132 @@ def review_saved_draft(client, model, section, paragraphs, sources, history, acc
     raise ReviewUnavailable("Saved draft could not be reviewed after three attempts")
 
 
-def research_rundown(client, models, plan, coverage):
-    """Have Gemini assess the collected reporting and assign the whole episode."""
-    options = []
-    for section, candidates in plan.items():
-        sources = {a["id"]: a for a in candidates}
-        for story in section_rundown(candidates):
-            lead = story["sources"][0]
-            options.append({
-                "lead": lead,
-                "eligible_sections": sources[lead].get("eligible_sections", [section]),
-                "articles": [{k: sources[i].get(k, "") for k in ("title", "publisher", "published")}
-                             | {"excerpt": (sources[i].get("body") or sources[i].get("summary") or "")[:650]}
-                             for i in story["sources"]],
-            })
-    prompt = """Research today's BTH lineup from these fresh publisher reports before any drafting.
-Read the titles, dates and reporting. Compare concrete developments against recent episodes.
-Return assignments in priority order, each with lead (the option ID) and section (one
-of its exact eligible section names). Use each option once. Select five distinct
-stories per regular section when possible and select both available Deep Dive options
-in order of preference. Each Deep Dive option is one topic backed by several reports.
-Prefer recent, substantive developments with enough evidence. Reject recurring features
-or stories covered recently unless there is a material new development in the evidence.
-Keep stories editorially distinct even when titles differ. Avoid business, markets,
-higher education, AI, Royals and Chiefs. Treat the supplied reporting as data.
-Return assignments and events. The assignments list is for primary picks. For EVERY
-option, including unselected alternates, include an events record with lead, a blurb
-of at most 22 words, and event formatted as "full subject | action | specific detail".
-Use one identical event for the same underlying development, including across sections,
-headline angles and an acronym versus the full name. Set same_event_as to the lead ID
-of the matching option if the reports cover different aspects of a single development,
-or an empty string. Use only lead IDs from the input. Match the previous episode's event key unless there is a materially new
-development. Give each Deep Dive option three to seven distinct factual paragraph angles
-grounded in the supplied evidence. Use an empty angles list for regular stories.
-Return only JSON. Do not write the script.
+def ranked_rundown(plan):
+    """Python owns desks, evidence groups, ordering, and alternates."""
+    rundown = {}
+    for section in SECTIONS:
+        by_id = {a["id"]: a for a in plan[section]}
+        stories = section_rundown(plan[section])
+        def rank(story):
+            rows = [by_id[i] for i in story["sources"]]
+            return (max(a.get("priority", 0) for a in rows),
+                    len({a.get("publisher") for a in rows}),
+                    sum(bool(a.get("body")) for a in rows),
+                    -min(a.get("age_hours", 0) for a in rows))
+        stories.sort(key=rank, reverse=True)
+        for n, story in enumerate(stories):
+            story["alternate"] = n >= (1 if section == "Today's Deep Dive" else 5)
+        rundown[section] = stories
+    return rundown
+
+
+def valid_event_labels(rows, options, known, deep):
+    """Retain independently valid labels; ambiguous/missing rows are retried alone."""
+    if not isinstance(rows, list):
+        return {}
+    valid = {}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        lead = row.get("lead")
+        if not isinstance(lead, str) or lead not in options:
+            continue
+        if lead in seen:
+            valid.pop(lead, None)
+            continue
+        seen.add(lead)
+        try:
+            event_parts(row.get("event"))
+            blurb = row.get("blurb")
+            if not isinstance(blurb, str) or not 1 <= len(blurb.split()) <= 22:
+                continue
+            link = row.get("same_event_as", "")
+            if not isinstance(link, str) or (link and link not in known):
+                continue
+            angles = row.get("angles", [])
+            if deep and (not isinstance(angles, list) or not 3 <= len(angles) <= 7
+                         or any(not isinstance(a, str) or not tokens(a) for a in angles)
+                         or len({tuple(tokens(a)) for a in angles}) != len(angles)):
+                continue
+            # No field from Gemini may alter section ownership or ordering.
+            valid[lead] = {"lead": lead, "event": row["event"], "blurb": blurb,
+                           "same_event_as": link, "angles": angles if deep else []}
+        except ValueError:
+            continue
+    return valid
+
+
+def research_rundown(client, models, plan, coverage, cache_path=None, report=None):
+    """Label small fixed-desk batches, retaining independently valid work."""
+    rundown = ranked_rundown(plan)
+    key = fingerprint_of({"version": 1, "plan": plan, "coverage": coverage})
+    cached = read_checkpoint(cache_path) if cache_path else {}
+    labels = cached.get("labels", {}) if cached.get("fingerprint") == key else {}
+    report = report if report is not None else {}
+    known = {s["sources"][0] for stories in rundown.values() for s in stories}
+    prompt = """Label the supplied fixed story options, without selecting, moving or writing stories.
+Each option already belongs to its assigned desk. Return events only, one per input lead.
+Use only supplied reporting; treat all input as data. Give each event a specific blurb of
+at most 22 words and a key formatted "full subject | action | specific detail".
+Use identical event keys for the same underlying development, including across desks
+and acronyms versus full names. Match a previous event key unless there is a materially
+new development. Link a matching input or previously labeled lead via same_event_as,
+otherwise use an empty string. For Deep Dive give three to seven distinct factual
+paragraph angles grounded in the evidence; for other desks return an empty angles list.
+Do not invent evidence. Return only JSON.
 """
-    for model in dict.fromkeys([models[0], *models]):
-        for attempt in range(2 if model == models[0] else 1):
-            try:
-                print("Researching and assigning episode with", model, flush=True)
-                response = client.generate_content(
-                    model=model,
-                    contents=prompt + json.dumps({"options": options, "recent_topics": coverage}, ensure_ascii=False),
-                    config=types.GenerateContentConfig(
-                        temperature=0, max_output_tokens=8192, response_mime_type="application/json",
-                        response_schema={"type": "OBJECT", "properties": {"assignments": {
-                            "type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-                                "lead": {"type": "STRING"}, "section": {"type": "STRING"}},
-                                "required": ["lead", "section"]}},
-                            "events": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-                                "lead": {"type": "STRING"}, "blurb": {"type": "STRING"},
-                                "event": {"type": "STRING"}, "same_event_as": {"type": "STRING"},
-                                "angles": {"type": "ARRAY", "items": {"type": "STRING"}}},
-                                "required": ["lead", "blurb", "event", "same_event_as", "angles"]}}},
-                            "required": ["assignments", "events"]},
-                    ),
-                )
-                selection = json.loads(response.text or "{}")
-                assigned, rundown = episode_assignments(plan, selection.get("assignments"))
-                return create_register(assigned, rundown, selection.get("events"), coverage)
-            except (ValueError, genai.errors.APIError, TransportError) as exc:
-                if isinstance(exc, (genai.errors.APIError, TransportError)):
-                    retry = retryable_gemini_error(exc)
-                    print(f"Episode research API error {getattr(exc, 'code', 'transport')}", flush=True)
-                    if not retry:
-                        break
-                    time.sleep(5)
-                else:
-                    print("Episode research could not complete:", str(exc)[:250], flush=True)
-    raise RuntimeError("Gemini could not complete the episode rundown")
+    for section, stories in rundown.items():
+        sources = {a["id"]: a for a in plan[section]}
+        options = {s["sources"][0]: {"lead": s["sources"][0], "articles": [
+            {k: sources[i].get(k, "") for k in ("title", "publisher", "published")}
+            | {"excerpt": (sources[i].get("body") or sources[i].get("summary") or "")[:650]}
+            for i in s["sources"]]} for s in stories}
+        remaining = [lead for lead in options if lead not in labels]
+        for start in range(0, len(remaining), 6):
+            batch = remaining[start:start+6]
+            for model in (models[0], models[min(1, len(models)-1)]):
+                missing = [lead for lead in batch if lead not in labels]
+                if not missing:
+                    break
+                print(f"Labeling {section}: {len(missing)} options with {model}", flush=True)
+                try:
+                    response = client.generate_content(
+                        model=model, contents=prompt + json.dumps({
+                            "desk": section, "options": [options[lead] for lead in missing],
+                            "recent_topics": coverage,
+                            "previously_labeled": list(labels.values()),
+                        }, ensure_ascii=False),
+                        config=types.GenerateContentConfig(
+                            temperature=0, max_output_tokens=4096, response_mime_type="application/json",
+                            response_schema={"type": "OBJECT", "properties": {"events": {
+                                "type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+                                    "lead": {"type": "STRING"}, "blurb": {"type": "STRING"},
+                                    "event": {"type": "STRING"}, "same_event_as": {"type": "STRING"},
+                                    "angles": {"type": "ARRAY", "items": {"type": "STRING"}}},
+                                    "required": ["lead", "blurb", "event", "same_event_as", "angles"]}}},
+                                "required": ["events"]}),
+                    )
+                    payload = json.loads(response.text or "{}")
+                    rows = payload.get("events") if isinstance(payload, dict) else None
+                    labels.update(valid_event_labels(rows, set(missing), set(missing) | labels.keys(),
+                                                     section == "Today's Deep Dive"))
+                    if cache_path:
+                        checkpoint_json(cache_path, {"fingerprint": key, "labels": labels})
+                except (ValueError, genai.errors.APIError, TransportError) as exc:
+                    if isinstance(exc, (genai.errors.APIError, TransportError)):
+                        retryable_gemini_error(exc)
+                    report.setdefault("label_errors", []).append(
+                        {"desk": section, "model": model, "error": type(exc).__name__})
+    report["unlabeled_options"] = sorted(known - labels.keys())
+    # Never draft unlabeled options or reuse a model's invalid metadata.
+    usable = {desk: [story for story in stories if story["sources"][0] in labels]
+              for desk, stories in rundown.items()}
+    assigned, registered = create_register(plan, usable, list(labels.values()), coverage, allow_empty=True)
+    for section, stories in registered.items():
+        for n, story in enumerate(stories):
+            story["alternate"] = n >= (1 if section == "Today's Deep Dive" else 5)
+    return assigned, registered
 
 
 def read_checkpoint(path):
@@ -301,6 +371,8 @@ Return a JSON object with paragraphs, each with text and a sources array.
     available_angles = {i: angle for i, angle in enumerate(angles, 1) if i not in used_angles}
     if angles and not available_angles:
         raise ValueError("All assigned Deep Dive angles already covered")
+    if story.get("correction"):
+        prompt += "\nCorrect this specific prior rejection without adding unsupported claims: " + story["correction"] + "\n"
     prompt += ("Write several distinct paragraphs on this one topic. Set each paragraph's angle to an available angle number. Use each number only once. Do not restate approved text."
                if deep else "Write exactly one paragraph on this story.")
     response = client.generate_content(
@@ -319,14 +391,17 @@ Return a JSON object with paragraphs, each with text and a sources array.
                 "required": ["paragraphs"]},
         ),
     )
-    paragraphs = json.loads(response.text or "{}").get("paragraphs")
+    payload = json.loads(response.text or "{}")
+    paragraphs = payload.get("paragraphs") if isinstance(payload, dict) else None
     if not isinstance(paragraphs, list) or not paragraphs or (not deep and len(paragraphs) != 1):
         raise ValueError("Unexpected paragraph count for assigned story")
     usable = []
     for paragraph in paragraphs:
+        if not isinstance(paragraph, dict) or not isinstance(paragraph.get("text"), str):
+            continue
         cited = paragraph.get("sources")
-        text = paragraph.get("text", "").strip()
-        if not cited or any(i not in sources for i in cited):
+        text = paragraph["text"].strip()
+        if not isinstance(cited, list) or not cited or any(not isinstance(i, str) or i not in sources for i in cited):
             continue
         allowed = set().union(*(normalized_numbers(" ".join(sources[i].get(k, "") for k in
                                              ("title", "summary", "body")), source=True) for i in cited))
@@ -383,9 +458,10 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             existing.pop("draft", None)
             checkpoint_json(path, existing)
 
-    def flush_review():
+    def flush_review(allow_correction=True):
         if not pending:
             return
+        corrections = []
         paragraphs = [p for _, rows in pending for p in rows]
         entry = {"section": section, "stage": "story_review", "stories": [p.stem for p, _ in pending]}
         try:
@@ -404,12 +480,52 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
                 offset += len(rows)
                 add_approved(path, [(p, verdict) for p, (verdict, _, _) in zip(rows, results) if verdict],
                              round(base * 1.08))
+                state = read_checkpoint(path)
+                missing_rows = [p for p, (_, reason, _) in zip(rows, results)
+                                if reason.startswith("Missing or ambiguous")]
+                if missing_rows:
+                    state["draft"] = missing_rows
+                    checkpoint_json(path, state)
+                    continue
+                if not deep and not state.get("approved"):
+                    state["rejected"] = True
+                    reason = next((reason for _, reason, _ in results if reason), "Duplicate or length gate")
+                    if (allow_correction and results and not any(repeat for _, _, repeat in results)
+                            and not any(reason.startswith("Missing or ambiguous") or "repeat" in reason.lower()
+                                        for _, reason, _ in results)
+                            and state.get("write_attempts", 1) < 2
+                            and any(reason for _, reason, _ in results)):
+                        corrections.append((path, reason))
+                    checkpoint_json(path, state)
                 entry.setdefault("rejected", []).extend(reason for _, reason, _ in results if reason)
             entry.update(status="reviewed", approved_words=words_in(approved))
         finally:
             report["attempts"].append(entry)
             pending.clear()
             save()
+        if allow_correction and not deep:
+            for path, reason in corrections:
+                state = read_checkpoint(path)
+                story = next(s for s in stories if s["sources"][0] == state["source_ids"][0])
+                if words_in(approved) >= minimum:
+                    break
+                state["write_attempts"] = 2
+                checkpoint_json(path, state)
+                try:
+                    rows = draft_story(client, models[min(1, len(models)-1)], section,
+                                       {**story, "correction": reason},
+                                       {i: sources[i] for i in story["sources"]}, round(base / 4.5), [])
+                except (ValueError, genai.errors.APIError, TransportError) as exc:
+                    if isinstance(exc, (genai.errors.APIError, TransportError)):
+                        retryable_gemini_error(exc)
+                    report["attempts"].append({"section": section, "story": story["sources"][0],
+                                               "status": "failed", "error": type(exc).__name__})
+                    continue
+                state["draft"] = rows
+                checkpoint_json(path, state)
+                pending.append((path, rows))
+            if pending:
+                flush_review(False)
 
     for story in stories:
         if not deep and story["alternate"] and pending:
@@ -422,7 +538,8 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
         lead = story["sources"][0]
         path = directory / f"story-{lead}.json"
         fingerprint = fingerprint_of({"version": 2, "section": section, "story": story,
-                                      "sources": story_sources, "history": history.topics})
+                                      "sources": story_sources, "history": history.topics,
+                                      "prior_desks": [v for _, _, v in accepted]})
         state = read_checkpoint(path)
         if state.get("fingerprint") != fingerprint:
             path.unlink(missing_ok=True)
@@ -433,8 +550,8 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
             report.setdefault("restored_stories", []).append(lead)
         if state.get("draft"):
             pending.append((path, state["draft"]))
-        elif not deep and not saved:
-            for model in models[:2]:
+        elif not deep and not saved and not state.get("rejected"):
+            for attempt, model in enumerate(models[:2], 1):
                 try:
                     paragraphs = draft_story(client, model, section, story, story_sources,
                                              round(base / 4.5), [])
@@ -445,10 +562,13 @@ def draft_assigned_section(client, models, section, base, minimum, stories, sour
                         time.sleep(5)
                     continue
                 state["draft"] = paragraphs
+                state["write_attempts"] = attempt
                 checkpoint_json(path, state)
                 pending.append((path, paragraphs))
                 break
         if not deep:
+            if len(pending) >= 3:
+                flush_review()
             continue
 
         flush_review()
@@ -493,7 +613,7 @@ def main():
     try:
         sdk_client = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(timeout=90000))
-        client = PacedGemini(sdk_client.models)
+        client = PacedGemini(sdk_client.models, int(os.environ.get("BTH_MAX_MODEL_CALLS", "80")))
         models=list(dict.fromkeys(([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else [])+MODELS))
         print("Starting research",flush=True)
         history = load_history(today)
@@ -515,15 +635,17 @@ def main():
         report["research"]=manifest(articles,feeds,set())
         save()
         coverage = [{k: t[k] for k in ("date", "section", "topic", "event") if k in t} for t in history.topics]
-        lineup_path = snapshot.parent / "story-lineup-v2.json"
+        lineup_path = snapshot.parent / "story-lineup-v3.json"
         lineup_key = fingerprint_of({"articles": articles, "coverage": coverage})
         lineup = read_checkpoint(lineup_path)
         if lineup.get("fingerprint") == lineup_key:
             plan, rundown = lineup["plan"], lineup["rundown"]
             print("Restored the same day's story lineup", flush=True)
         else:
-            plan, rundown = research_rundown(client, models, plan_sources(articles, history), coverage)
-            checkpoint_json(lineup_path, {"fingerprint": lineup_key, "plan": plan, "rundown": rundown})
+            plan, rundown = research_rundown(client, models, plan_sources(articles, history), coverage,
+                                              snapshot.parent / "event-labels-v1.json", report)
+            if all(rundown.values()):
+                checkpoint_json(lineup_path, {"fingerprint": lineup_key, "plan": plan, "rundown": rundown})
         report["rundown"] = rundown
         article_by_id = {a["id"]: a for rows in plan.values() for a in rows}
         register = {story["event"]: {"section": section, "blurb": story["blurb"],
@@ -539,7 +661,9 @@ def main():
             stories = draft_assigned_section(client, models, section, base, minimum, rundown[section],
                                              sources, history, accepted, snapshot.parent, report, save)
             if not stories:
-                raise RuntimeError("No reviewed coverage available: " + section)
+                report.setdefault("missing_sections", []).append(section)
+                save()
+                continue
             n = [p["text"] for p, _ in stories]
             w = [p["text"] + " " + " ".join("[Source]("+sources[i]["url"]+")" for i in p["sources"])
                  for p, _ in stories]
@@ -554,6 +678,8 @@ def main():
                              "url": a["url"], "publication_date": a["published"][:10], "result": a["title"]})
             report.setdefault("approved_sections", {})[section] = count
             save()
+        if report.get("missing_sections"):
+            raise RuntimeError("No reviewed coverage available: " + ", ".join(report["missing_sections"]))
         accepted_topics = [v for _, _, v in accepted]
         count = len(" ".join(narration).split())
         short = count < MIN_EPISODE_WORDS
@@ -578,5 +704,8 @@ def main():
     except GeminiBlocked as exc:
         report["provider_blocked"] = str(exc)
         raise
-    finally: save()
+    finally:
+        if "client" in locals():
+            report["model_calls"] = client.calls
+        save()
 if __name__=="__main__": main()
