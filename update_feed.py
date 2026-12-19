@@ -70,7 +70,7 @@ add(channel,"title","Beyond the Headlines")
 add(channel,"link",base+"/")
 add(channel,"description","Daily world affairs, public policy, health, science and an in-depth exploration.")
 add(channel,"language","en-us")
-add(channel,f"{{{itunes}}}author","ChatGPT")
+add(channel,f"{{{itunes}}}author","Gemini")
 add(channel,f"{{{itunes}}}explicit","false")
 ET.SubElement(channel,f"{{{atom}}}link",href=base+"/feed.xml",rel="self",type="application/rss+xml")
 meta_path = site / "history.json"
