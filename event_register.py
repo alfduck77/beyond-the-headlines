@@ -52,7 +52,7 @@ def link_event_keys(labels, keys, excluded):
     return {lead: root(keys[label["event"]]) for lead, label in labels.items()}
 
 
-def create_register(plan, rundown, labels, coverage):
+def create_register(plan, rundown, labels, coverage, *, allow_empty=False):
     """Join equivalent source groups and reserve primary and backup Deep Dive events."""
     candidates = {story["sources"][0] for stories in rundown.values() for story in stories}
     if not isinstance(labels, list):
@@ -98,7 +98,7 @@ def create_register(plan, rundown, labels, coverage):
                      "angles": angles if section == deep else []}
             result[section].append(entry)
             owners[key] = entry
-    if any(not stories for stories in result.values()):
+    if not allow_empty and any(not stories for stories in result.values()):
         raise ValueError("Story register left a section without fresh coverage")
     articles = {a["id"]: a for rows in plan.values() for a in rows}
     return ({section: [articles[i] for story in stories for i in story["sources"]]
